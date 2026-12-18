@@ -20,7 +20,8 @@ Resource server:
 - On missing/invalid access token, return 401 with a `WWW-Authenticate: Bearer resource_metadata="..."` challenge.
 
 Authorization server (per device):
-- `GET /.well-known/oauth-authorization-server/oauth/<DEVICE_ID>`
+- `GET /.well-known/oauth-authorization-server/oauth/<DEVICE_ID>` (advertises ChatGPT CIMD support and RFC 9207 issuer identification)
+- Accept ChatGPT's HTTPS CIMD client metadata document at `https://chatgpt.com/oauth/client.json` or its callback-specific equivalent; DCR remains supported as a fallback.
 - `POST /oauth/<DEVICE_ID>/register` — Dynamic Client Registration for public PKCE clients.
 - `GET /oauth/<DEVICE_ID>/authorize` — Authorization Code + PKCE S256.
 - `GET|POST /oauth/<DEVICE_ID>/consent` — Cloudflare-hosted approval page; requires the short-lived pairing code generated in the Android app.
@@ -73,6 +74,7 @@ OpenAI's current MCP authentication guide requires OAuth 2.1 authorization-code 
 ## Current implementation state
 
 - OAuth 2.1 PKCE Worker and per-device Durable Object code are on `feature/oauth21-cloudflare`.
+- Staging Worker has been updated to accept ChatGPT CIMD clients, publish `client_id_metadata_document_supported` and `authorization_response_iss_parameter_supported`, and return the exact issuer in the OAuth callback `iss` parameter.
 - Isolated Cloudflare staging Worker is deployed; production Worker has not been changed.
 - Android staging build points to the staging Worker.
 - GitHub Actions passed Worker syntax validation, OAuth/PKCE/refresh-token unit tests, Wrangler staging dry-run, and Android debug APK build.
