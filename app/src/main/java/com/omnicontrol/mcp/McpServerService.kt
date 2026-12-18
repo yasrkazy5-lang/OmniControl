@@ -131,6 +131,11 @@ class McpServerService : Service() {
         private fun buildTools(): JSONArray {
             val tools = JSONArray()
             tools.put(toolDefinition(
+                "omnicontrol_read_screen",
+                "Reads visible accessibility text, editable fields, clickable labels, and screen bounds. Requires Accessibility permission; may expose private on-screen content to the connected AI.",
+                objectSchema(JSONObject())
+            ))
+            tools.put(toolDefinition(
                 "omnicontrol_device_status",
                 "Returns this Android device identity and permission status. Read-only.",
                 objectSchema(JSONObject())
@@ -214,6 +219,13 @@ class McpServerService : Service() {
                 return toolError(id, "Emergency stop is active. Re-enable remote control in OmniControl before running actions.")
             }
             return when (name) {
+                "omnicontrol_read_screen" -> {
+                    if (!AccessibilityController.isConnected()) {
+                        toolError(id, "Enable OmniControl Accessibility in Android settings first")
+                    } else {
+                        toolResult(id, AccessibilityController.readScreen())
+                    }
+                }
                 "omnicontrol_device_status" -> {
                     val status = JSONObject()
                         .put("deviceId", DeviceIdentity(this@McpServerService).deviceId)
