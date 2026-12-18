@@ -32,7 +32,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.omnicontrol.mcp.McpCredentialStore
 import com.omnicontrol.mcp.McpServerService
+import org.json.JSONObject
 import com.omnicontrol.security.DeviceIdentity
 import com.omnicontrol.security.PermissionStatus
 
@@ -64,7 +66,7 @@ class MainActivity : ComponentActivity() {
                     keyStatus = if (keyReady) "Secure key ready" else "Keystore unavailable",
                     accessibility = if (PermissionStatus.accessibilityEnabled(this)) "Enabled" else "Not enabled",
                     overlay = if (PermissionStatus.overlayGranted(this)) "Granted" else "Not granted",
-                    onCopyMcp = { copyText("OmniControl MCP", MCP_URL) },
+                    onCopyMcp = {\n                        val token = McpCredentialStore(this).getOrCreateToken()\n                        val config = JSONObject().put("url", MCP_URL)\n                            .put("headers", JSONObject().put("Authorization", "Bearer $token"))\n                        copyText("OmniControl MCP config", config.toString(2))\n                    },
                     onCopyName = { copyText("MCP name", MCP_NAME) }
                 )
             }
@@ -123,14 +125,14 @@ private fun Dashboard(
                     modifier = Modifier.fillMaxWidth(),
                     colors = ButtonDefaults.buttonColors(containerColor = Neon),
                     shape = RoundedCornerShape(12.dp)
-                ) { Text("COPY MCP URL", fontWeight = FontWeight.Bold) }
+                ) { Text("COPY MCP CONFIG", fontWeight = FontWeight.Bold) }
                 Button(
                     onClick = onCopyName,
                     modifier = Modifier.fillMaxWidth(),
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1B2B20)),
                     shape = RoundedCornerShape(12.dp)
                 ) { Text("COPY MCP NAME", color = Color.White, fontWeight = FontWeight.Bold) }
-                Text("Local-only endpoint. Remote AI access needs a secure HTTPS relay.", color = Muted, fontSize = 10.sp)
+                Text("Copies the endpoint and device authorization header. This endpoint is local to this Android device; remote AI access requires a secure HTTPS relay.", color = Muted, fontSize = 10.sp)
             }
 
             Column(
