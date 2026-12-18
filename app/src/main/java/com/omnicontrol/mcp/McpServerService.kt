@@ -182,8 +182,7 @@ class McpServerService : Service() {
                 objectSchema(
                     JSONObject()
                         .put("text", JSONObject().put("type", "string").put("maxLength", 2000))
-                        .put("sensitive", JSONObject().put("type", "boolean"))
-                        .put("userConfirmed", JSONObject().put("type", "boolean")),
+                        .put("sensitive", JSONObject().put("type", "boolean")),
                     JSONArray().put("text")
                 )
             ))
