@@ -81,7 +81,13 @@ export class DeviceRelay {
   async createPairingCode(request) {
     const token = bearer(request);
     const storedHash = await this.state.storage.get("deviceCredentialHash");
-    if (!storedHash || !token || await sha256(token) !== storedHash) return json({ error: "Unauthorized" }, 401);
+    if (!token || token.length < 32) return json({ error: "Unauthorized" }, 401);
+    const tokenHash = await sha256(token);
+    // The pairing action may race the WebSocket's first onOpen. Claim the
+    // device credential here too, so token generation does not depend on
+    // relay connection timing. Once claimed, the credential cannot change.
+    if (storedHash && storedHash !== tokenHash) return json({ error: "Unauthorized" }, 401);
+    if (!storedHash) await this.state.storage.put("deviceCredentialHash", tokenHash);
     const pairingToken = randomToken(32);
     await this.state.storage.put("pairingCode", { hash: await sha256(pairingToken), expiresAt: Date.now() + 5 * 60 * 1000 });
     return json({ pairing_token: pairingToken, expires_in: 300 });
