@@ -136,6 +136,7 @@ class MainActivity : ComponentActivity() {
 private fun Dashboard(
     deviceId: String,
     keyStatus: String,
+    mcpStatus: String,
     accessibility: String,
     overlay: String,
     onCopyMcp: () -> Unit,
