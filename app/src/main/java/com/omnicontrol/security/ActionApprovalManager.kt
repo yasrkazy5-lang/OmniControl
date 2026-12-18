@@ -32,7 +32,7 @@ object ActionApprovalManager {
         }
     }
 
-    fun resolve(id: String, approved: Boolean) {
-        pending.remove(id)?.complete(approved)
+    fun resolve(id: String, approved: Boolean): Boolean {
+        return pending.remove(id)?.complete(approved) ?: false
     }
 }
