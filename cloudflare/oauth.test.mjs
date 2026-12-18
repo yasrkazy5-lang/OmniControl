@@ -1,0 +1,199 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { webcrypto } from "node:crypto";
+import { DeviceRelay } from "./worker.js";
+
+if (!globalThis.crypto) globalThis.crypto = webcrypto;
+
+const DEVICE_ID = "OC-0123456789ABCDEF0123456789ABCDEF";
+const PUBLIC_ORIGIN = "https://omnicontrol-relay-staging.yasrkazy5.workers.dev";
+const DEVICE_CREDENTIAL = "device-credential-test-value-0123456789";
+
+async function hash(value) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+function challengeFor(verifier) {
+  return crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)).then((digest) =>
+    Buffer.from(digest).toString("base64url")
+  );
+}
+function createRelay() {
+  const values = new Map();
+  const storage = {
+    get: async (key) => values.get(key),
+    put: async (key, value) => { values.set(key, structuredClone(value)); },
+    delete: async (key) => values.delete(key),
+    list: async ({ prefix = "" } = {}) => new Map([...values.entries()].filter(([key]) => key.startsWith(prefix)))
+  };
+  const state = { storage, getWebSockets: () => [] };
+  return { relay: new DeviceRelay(state, {}), storage };
+}
+async function createPairingCode(relay) {
+  const response = await relay.createPairingCode(new Request("https://device/pairing-code", {
+    method: "POST",
+    headers: { authorization: "Bearer " + DEVICE_CREDENTIAL },
+    body: "{}"
+  }));
+  assert.equal(response.status, 200);
+  return (await response.json()).pairing_code;
+}
+async function registerClient(relay) {
+  const response = await relay.registerClient(new Request("https://device/oauth/register", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      client_name: "OmniControl OAuth Test",
+      token_endpoint_auth_method: "none",
+      redirect_uris: ["https://client.example/callback"]
+    })
+  }));
+  assert.equal(response.status, 201);
+  return (await response.json()).client_id;
+}
+async function startAuthorization(relay, clientId, verifier) {
+  const challenge = await challengeFor(verifier);
+  const params = new URLSearchParams({
+    response_type: "code",
+    client_id: clientId,
+    redirect_uri: "https://client.example/callback",
+    code_challenge: challenge,
+    code_challenge_method: "S256",
+    state: "test-state",
+    resource: PUBLIC_ORIGIN + "/mcp/" + DEVICE_ID,
+    scope: "mcp"
+  });
+  const response = await relay.authorize(new Request("https://device/oauth/authorize?" + params, {
+    headers: { "x-omnicontrol-device-id": DEVICE_ID, "x-omnicontrol-origin": PUBLIC_ORIGIN }
+  }));
+  assert.equal(response.status, 303);
+  const consentUrl = new URL(response.headers.get("location"));
+  return consentUrl.searchParams.get("request_id");
+}
+async function approve(relay, requestId, pairingCode) {
+  const form = new URLSearchParams({ request_id: requestId, pairing_code: pairingCode, decision: "approve" });
+  return relay.approve(new Request("https://device/oauth/consent", {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: form
+  }));
+}
+
+test("OAuth 2.1 PKCE authorization, pairing approval and token exchange", async () => {
+  const { relay, storage } = createRelay();
+  await storage.put("deviceCredentialHash", await hash(DEVICE_CREDENTIAL));
+  const pairingCode = await createPairingCode(relay);
+  const clientId = await registerClient(relay);
+  const verifier = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~";
+  const requestId = await startAuthorization(relay, clientId, verifier);
+
+  const consent = await relay.consentPage(new Request("https://device/oauth/consent?request_id=" + requestId));
+  const consentHtml = await consent.text();
+  assert.match(consentHtml, /OmniControl OAuth Test/);
+  assert.match(consentHtml, new RegExp(DEVICE_ID));
+
+  const approved = await approve(relay, requestId, pairingCode);
+  assert.equal(approved.status, 303);
+  const callback = new URL(approved.headers.get("location"));
+  assert.equal(callback.origin, "https://client.example");
+  assert.equal(callback.searchParams.get("state"), "test-state");
+  const code = callback.searchParams.get("code");
+  assert.ok(code);
+
+  const form = new URLSearchParams({
+    grant_type: "authorization_code",
+    code,
+    client_id: clientId,
+    redirect_uri: "https://client.example/callback",
+    code_verifier: verifier
+  });
+  const tokenResponse = await relay.exchangeToken(new Request("https://device/oauth/token", {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: form
+  }));
+  assert.equal(tokenResponse.status, 200);
+  const token = await tokenResponse.json();
+  assert.equal(token.token_type, "Bearer");
+  assert.equal(token.expires_in, 3600);
+  assert.equal(token.scope, "mcp");
+  assert.ok(token.access_token);
+
+  const tokenHash = await hash(token.access_token);
+  const stored = await storage.get("oauth-token:" + tokenHash);
+  assert.equal(stored.aud, PUBLIC_ORIGIN + "/mcp/" + DEVICE_ID);
+  assert.equal(stored.clientId, clientId);
+
+  const replay = await relay.exchangeToken(new Request("https://device/oauth/token", {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: form
+  }));
+  assert.equal(replay.status, 400);
+});
+
+test("wrong pairing code cannot authorize a client", async () => {
+  const { relay, storage } = createRelay();
+  await storage.put("deviceCredentialHash", await hash(DEVICE_CREDENTIAL));
+  await createPairingCode(relay);
+  const clientId = await registerClient(relay);
+  const verifier = "0123456789012345678901234567890123456789012";
+  const requestId = await startAuthorization(relay, clientId, verifier);
+  const denied = await approve(relay, requestId, "999999");
+  assert.equal(denied.status, 200);
+  assert.match(await denied.text(), /Invalid or expired pairing code/);
+  assert.equal(await storage.get("pairingCode") !== undefined, true);
+});
+
+test("manual bearer token is device-bound and owner revocation invalidates it", async () => {
+  const { relay, storage } = createRelay();
+  await storage.put("deviceCredentialHash", await hash(DEVICE_CREDENTIAL));
+  const issued = await relay.createManualToken(new Request("https://device/manual-token", {
+    method: "POST",
+    headers: {
+      authorization: "Bearer " + DEVICE_CREDENTIAL,
+      "x-omnicontrol-device-id": DEVICE_ID,
+      "x-omnicontrol-origin": PUBLIC_ORIGIN
+    },
+    body: "{}"
+  }));
+  assert.equal(issued.status, 200);
+  const token = (await issued.json()).access_token;
+  const hashValue = await hash(token);
+  assert.equal((await storage.get("oauth-token:" + hashValue)).aud, PUBLIC_ORIGIN + "/mcp/" + DEVICE_ID);
+
+  const request = () => new Request("https://device/mcp", {
+    method: "POST",
+    headers: {
+      authorization: "Bearer " + token,
+      "x-omnicontrol-device-id": DEVICE_ID,
+      "x-omnicontrol-origin": PUBLIC_ORIGIN
+    },
+    body: "{}"
+  });
+  assert.equal((await relay.handleMcp(request())).status, 503); // Valid token; device socket is intentionally absent.
+  const revoked = await relay.revokeTokens(new Request("https://device/revoke-tokens", {
+    method: "POST", headers: { authorization: "Bearer " + DEVICE_CREDENTIAL }
+  }));
+  assert.equal(revoked.status, 200);
+  assert.equal((await relay.handleMcp(request())).status, 401);
+});
+
+test("MCP rejects tokens issued for a different resource audience", async () => {
+  const { relay, storage } = createRelay();
+  const token = "wrong-audience-token";
+  await storage.put("oauth-token:" + await hash(token), {
+    clientId: "test-client", scope: "mcp", aud: "https://another-device.example/mcp/OC-other",
+    createdAt: Date.now(), expiresAt: Date.now() + 60_000
+  });
+  const response = await relay.handleMcp(new Request("https://device/mcp", {
+    method: "POST",
+    headers: {
+      authorization: "Bearer " + token,
+      "x-omnicontrol-device-id": DEVICE_ID,
+      "x-omnicontrol-origin": PUBLIC_ORIGIN
+    },
+    body: "{}"
+  }));
+  assert.equal(response.status, 401);
+});
