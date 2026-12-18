@@ -1,0 +1,61 @@
+package com.omnicontrol.security
+
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import java.security.KeyPairGenerator
+import java.security.KeyStore
+import java.util.UUID
+
+/**
+ * Stable per-installation identity. The private signing key never leaves Android Keystore.
+ * Reopening the app or rebooting the phone does not regenerate either value.
+ */
+class DeviceIdentity(context: Context) {
+    private val prefs = context.applicationContext.getSharedPreferences("device_identity", Context.MODE_PRIVATE)
+
+    val deviceId: String
+        get() {
+            val existing = prefs.getString(KEY_DEVICE_ID, null)
+            if (existing != null) return existing
+            val created = "OC-" + UUID.randomUUID().toString().replace("-", "").take(12).uppercase()
+            prefs.edit().putString(KEY_DEVICE_ID, created).apply()
+            return created
+        }
+
+    fun ensureSigningKey(): Boolean = runCatching {
+        val keyStore = KeyStore.getInstance(ANDROID_KEY_STORE).apply { load(null) }
+        if (keyStore.containsAlias(KEY_ALIAS)) return true
+
+        val generator = KeyPairGenerator.getInstance(
+            KeyProperties.KEY_ALGORITHM_EC,
+            ANDROID_KEY_STORE
+        )
+        generator.initialize(
+            KeyGenParameterSpec.Builder(
+                KEY_ALIAS,
+                KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY
+            )
+                .setAlgorithmParameterSpec(java.security.spec.ECGenParameterSpec("secp256r1"))
+                .setDigests(KeyProperties.DIGEST_SHA256, KeyProperties.DIGEST_SHA512)
+                .setUserAuthenticationRequired(false)
+                .build()
+        )
+        generator.generateKeyPair()
+        true
+    }.getOrDefault(false)
+
+    fun publicKeyFingerprint(): String? = runCatching {
+        val keyStore = KeyStore.getInstance(ANDROID_KEY_STORE).apply { load(null) }
+        val certificate = keyStore.getCertificate(KEY_ALIAS) ?: return null
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(certificate.publicKey.encoded)
+        digest.take(12).joinToString("") { "%02X".format(it) }
+    }.getOrNull()
+
+    companion object {
+        private const val ANDROID_KEY_STORE = "AndroidKeyStore"
+        private const val KEY_ALIAS = "omnicontrol_device_signing_v1"
+        private const val KEY_DEVICE_ID = "device_id"
+    }
+}
