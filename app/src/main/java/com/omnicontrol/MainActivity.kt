@@ -35,6 +35,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.omnicontrol.mcp.McpCredentialStore
+import com.omnicontrol.mcp.McpRelayService
 import com.omnicontrol.mcp.McpServerService
 import com.omnicontrol.overlay.FloatingControlService
 import com.omnicontrol.security.ControlSafetyState
@@ -60,6 +61,8 @@ class MainActivity : ComponentActivity() {
         controlEnabledState.value = ControlSafetyState.isEnabled(this)
         val keyReady = identity.ensureSigningKey()
         startForegroundService(Intent(this, McpServerService::class.java))
+        startForegroundService(Intent(this, McpRelayService::class.java))
+        val remoteMcpUrl = "${McpRelayService.RELAY_BASE_URL}/mcp/${identity.deviceId}"
 
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(
@@ -73,14 +76,16 @@ class MainActivity : ComponentActivity() {
                 Dashboard(
                     deviceId = identity.deviceId,
                     keyStatus = if (keyReady) "Secure key ready" else "Keystore unavailable",
-                    mcpStatus = if (McpServerService.isRunning) "Running (loopback)" else "Failed to start",
+                    mcpStatus = if (McpServerService.isRunning) "Running (local bridge)" else "Failed to start",
+                    relayStatus = if (McpRelayService.isConnected) "Connected" else "Connecting",
+                    mcpUrl = remoteMcpUrl,
                     accessibility = accessibilityState.value,
                     overlay = overlayState.value,
                     controlEnabled = controlEnabledState.value,
                     onCopyMcp = {
                         val token = McpCredentialStore(this).getOrCreateToken()
                         val serverConfig = JSONObject()
-                            .put("url", MCP_URL)
+                            .put("url", remoteMcpUrl)
                             .put("headers", JSONObject().put("Authorization", "Bearer $token"))
                         val config = JSONObject().put("mcpServers", JSONObject().put(MCP_NAME, serverConfig))
                         copyText("OmniControl MCP config", config.toString(2))
@@ -139,7 +144,6 @@ class MainActivity : ComponentActivity() {
     companion object {
         private const val MCP_NAME = "OmniControl"
         // Loopback is intentionally local-only. Remote access requires a secure HTTPS relay.
-        private const val MCP_URL = "http://127.0.0.1:8765/mcp"
     }
 }
 
@@ -148,6 +152,8 @@ private fun Dashboard(
     deviceId: String,
     keyStatus: String,
     mcpStatus: String,
+    relayStatus: String,
+    mcpUrl: String,
     accessibility: String,
     overlay: String,
     controlEnabled: Boolean,
@@ -182,7 +188,7 @@ private fun Dashboard(
                 Text("MCP CONNECTION", color = Neon, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 Text(deviceId, color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.Bold)
                 Text("Local MCP endpoint", color = Muted, fontSize = 11.sp)
-                Text("http://127.0.0.1:8765/mcp", color = Color.White, fontSize = 12.sp)
+                Text(mcpUrl, color = Color.White, fontSize = 12.sp)
                 Button(
                     onClick = onCopyMcp,
                     modifier = Modifier.fillMaxWidth(),
@@ -208,6 +214,7 @@ private fun Dashboard(
             ) {
                 Text("DEVICE DIAGNOSTICS", color = Neon, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 DiagnosticRow("MCP server", mcpStatus)
+                DiagnosticRow("Cloudflare relay", relayStatus)
                 DiagnosticRow("Device identity", deviceId)
                 DiagnosticRow("Android Keystore", keyStatus)
                 DiagnosticRow("Accessibility", accessibility)
