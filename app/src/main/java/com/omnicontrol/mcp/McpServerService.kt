@@ -41,7 +41,7 @@ class McpServerService : Service() {
         super.onDestroy()
     }
 
-    override fun onBind(intent: Intent?): IBinder? = null
+    override fun onBind(intent: Intent?): IBinder? = null\n\n    companion object {\n        @Volatile var isRunning: Boolean = false\n            private set\n    }
 
     private class LocalMcpServer(private val token: String) :
         NanoHTTPD("127.0.0.1", PORT) {
