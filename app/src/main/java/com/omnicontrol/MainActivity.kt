@@ -4,6 +4,8 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -25,6 +27,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -45,10 +48,14 @@ private val Muted = Color(0xFF91A398)
 
 class MainActivity : ComponentActivity() {
     private lateinit var identity: DeviceIdentity
+    private val accessibilityState = mutableStateOf("Checking")
+    private val overlayState = mutableStateOf("Checking")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         identity = DeviceIdentity(this)
+        accessibilityState.value = if (PermissionStatus.accessibilityEnabled(this)) "Enabled" else "Not enabled"
+        overlayState.value = if (PermissionStatus.overlayGranted(this)) "Granted" else "Not granted"
         val keyReady = identity.ensureSigningKey()
         startService(Intent(this, McpServerService::class.java))
 
@@ -78,7 +85,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun copyText(label: String, value: String) {
+    override fun onResume() {\n        super.onResume()\n        if (::identity.isInitialized) {\n            accessibilityState.value = if (PermissionStatus.accessibilityEnabled(this)) "Enabled" else "Not enabled"\n            overlayState.value = if (PermissionStatus.overlayGranted(this)) "Granted" else "Not granted"\n        }\n    }\n\n    private fun copyText(label: String, value: String) {
         val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         clipboard.setPrimaryClip(ClipData.newPlainText(label, value))
         Toast.makeText(this, "$label copied", Toast.LENGTH_SHORT).show()
