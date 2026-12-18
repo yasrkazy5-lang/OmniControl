@@ -104,7 +104,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (::identity.isInitialized) refreshPermissionStates()
+        if (::identity.isInitialized) {\n            refreshPermissionStates()\n            if (PermissionStatus.overlayGranted(this) && !FloatingControlService.isRunning) {\n                startForegroundService(Intent(this, FloatingControlService::class.java))\n            }\n        }
     }
 
     private fun refreshPermissionStates() {
@@ -152,7 +152,7 @@ private fun Dashboard(
                     Text("OMNICONTROL", color = Neon, fontSize = 21.sp, fontWeight = FontWeight.Black)
                     Text("DEVICE CONTROL AGENT", color = Muted, fontSize = 10.sp, letterSpacing = 2.sp)
                 }
-                Text("● LOCAL READY", color = Neon, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                Text(if (mcpStatus.startsWith("Running")) "● LOCAL ONLINE" else "● OFFLINE", color = if (mcpStatus.startsWith("Running")) Neon else Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
             }
 
             Column(
