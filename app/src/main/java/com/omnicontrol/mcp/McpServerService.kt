@@ -106,6 +106,7 @@ class McpServerService : Service() {
             val requestedProtocolVersion = params.optString("protocolVersion", "2024-11-05")
 
             val response = when (method) {
+                "server/discover" -> result(id, JSONObject().put("tools", buildTools()))
                 "initialize" -> {
                     val clientName = params.optJSONObject("clientInfo")
                         ?.optString("name")
