@@ -12,7 +12,7 @@ import java.util.concurrent.TimeUnit
 object ActionApprovalManager {
     private val pending = ConcurrentHashMap<String, CompletableFuture<Boolean>>()
 
-    fun request(context: Context, description: String, timeoutSeconds: Long = 45): Boolean {
+    fun request(context: Context, description: String, timeoutSeconds: Long = 20): Boolean {
         if (!FloatingControlService.isRunning) return false
         val id = UUID.randomUUID().toString()
         val future = CompletableFuture<Boolean>()
