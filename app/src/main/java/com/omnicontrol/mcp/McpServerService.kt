@@ -3,6 +3,7 @@ package com.omnicontrol.mcp
 import android.app.Service
 import android.content.Intent
 import android.os.IBinder
+import com.omnicontrol.showOngoingControlNotification
 import fi.iki.elonen.NanoHTTPD
 import org.json.JSONArray
 import org.json.JSONObject
