@@ -87,8 +87,9 @@ export class DeviceRelay {
         u.searchParams.get("code_challenge_method") !== "S256" || !/^[A-Za-z0-9_-]{43,128}$/.test(challenge) ||
         !state || state.length > 512) return json({ error: "invalid_request" }, 400);
     const requestId = randomToken(24);
-    await this.state.storage.put("auth:" + requestId, { clientId, redirectUri, challenge, state, scope: "mcp", createdAt: Date.now(), expiresAt: Date.now()+5*60*1000 });
-    return Response.redirect(new URL("/oauth/consent?request_id=" + encodeURIComponent(requestId), u.origin), 303);
+    const deviceId = request.headers.get("x-omnicontrol-device-id") || "";
+    await this.state.storage.put("auth:" + requestId, { deviceId, clientId, redirectUri, challenge, state, scope: "mcp", createdAt: Date.now(), expiresAt: Date.now()+5*60*1000 });
+    return Response.redirect(new URL("/oauth/" + encodeURIComponent(deviceId) + "/consent?request_id=" + encodeURIComponent(requestId), u.origin), 303);
   }
 
   async consentPage(request) {
@@ -186,7 +187,7 @@ export default {
     const origin = url.origin, id = env.DEVICE_RELAY.idFromName(deviceId.toUpperCase()), stub = env.DEVICE_RELAY.get(id);
     if (resourceMeta) return json({ resource: origin + "/mcp/" + deviceId, authorization_servers: [origin + "/oauth/" + deviceId], bearer_methods_supported: ["header"], scopes_supported: ["mcp"] });
     if (serverMeta) return json({ issuer: origin + "/oauth/" + deviceId, authorization_endpoint: origin + "/oauth/" + deviceId + "/authorize", token_endpoint: origin + "/oauth/" + deviceId + "/token", registration_endpoint: origin + "/oauth/" + deviceId + "/register", response_types_supported: ["code"], grant_types_supported: ["authorization_code"], code_challenge_methods_supported: ["S256"], token_endpoint_auth_methods_supported: ["none"], scopes_supported: ["mcp"] });
-    if (oauth) return stub.fetch(new Request("https://device" + ({register:"/oauth/register",authorize:"/oauth/authorize",consent:"/oauth/consent",token:"/oauth/token"}[oauth[2]], request)));
+    if (oauth) { const forwarded = new Request("https://device" + ({register:"/oauth/register",authorize:"/oauth/authorize",consent:"/oauth/consent",token:"/oauth/token"}[oauth[2]], request); forwarded.headers.set("x-omnicontrol-device-id", deviceId); return stub.fetch(forwarded); }
     if (pairing) return stub.fetch(new Request("https://device/pairing-code", request));
     if (connect) return stub.fetch(new Request("https://device/connect", request));
     if (mcp) return stub.fetch(new Request("https://device/mcp", request));
