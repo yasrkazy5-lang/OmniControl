@@ -69,7 +69,8 @@ class MainActivity : ComponentActivity() {
             )) {
                 Dashboard(
                     deviceId = identity.deviceId,
-                    keyStatus = if (keyReady) "Secure key ready" else "Keystore unavailable",\n                    mcpStatus = if (McpServerService.isRunning) "Running (loopback)" else "Failed to start",
+                    keyStatus = if (keyReady) "Secure key ready" else "Keystore unavailable",
+                    mcpStatus = if (McpServerService.isRunning) "Running (loopback)" else "Failed to start",
                     accessibility = accessibilityState.value,
                     overlay = overlayState.value,
                     onCopyMcp = {
