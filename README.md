@@ -15,6 +15,7 @@ OmniControl is an Android-side agent that exposes a device-specific MCP endpoint
 - Android relay service reconnects with backoff and forwards remote requests to the authenticated local MCP server.
 - MCP tools currently implemented:
   - `omnicontrol_device_status` — read-only device and permission status.
+  - `omnicontrol_list_apps` — lists installed launchable apps and package names.
   - `omnicontrol_read_screen` — reads visible accessibility text, clickable labels, and screen bounds for AI navigation.
   - `omnicontrol_set_task_status` — updates the floating status bubble.
   - `omnicontrol_move_pointer` — moves a visible green pointer; its pressed state is visual only.
@@ -26,7 +27,7 @@ OmniControl is an Android-side agent that exposes a device-specific MCP endpoint
 - Sensitive tap targets are checked for common send/delete/publish/payment labels. Sensitive actions can also be marked by the AI and require a confirmation card on the phone. Approval expires after 20 seconds.
 - User-enabled Accessibility Service with gesture dispatch and focused-field text entry. Password fields are explicitly rejected.
 - Actual Android permission-state checks for Accessibility and display-over-other-apps.
-- Draggable green floating AI bubble with task-status panel and visual pointer.
+- Draggable green floating AI bubble with task-status panel, visual pointer, and client-name initials read from the MCP initialize handshake.
 - Emergency Stop blocks all MCP tools except read-only device status.
 - Foreground notifications for local MCP, remote relay, and floating-overlay services.
 
