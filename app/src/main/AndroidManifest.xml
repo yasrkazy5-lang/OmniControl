@@ -24,6 +24,14 @@
             </intent-filter>
         </activity>
         <service
+            android:name=".mcp.McpRelayService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Maintains an authenticated outbound WebSocket connection to the paired OmniControl relay" />
+        </service>
+        <service
             android:name=".mcp.McpServerService"
             android:exported="false"
             android:foregroundServiceType="specialUse">
