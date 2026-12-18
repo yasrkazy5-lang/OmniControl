@@ -2,9 +2,7 @@ package com.omnicontrol.security
 
 import android.content.Context
 import android.provider.Settings
-import android.net.Uri
 import android.os.Build
-import android.provider.Settings as SystemSettings
 
 object PermissionStatus {
     fun accessibilityEnabled(context: Context): Boolean {
@@ -17,7 +15,7 @@ object PermissionStatus {
     }
 
     fun overlayGranted(context: Context): Boolean =
-        Build.VERSION.SDK_INT < Build.VERSION_CODES.M || SystemSettings.canDrawOverlays(context)
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(context)
 
     fun notificationListenerEnabled(context: Context): Boolean {
         val enabled = Settings.Secure.getString(
