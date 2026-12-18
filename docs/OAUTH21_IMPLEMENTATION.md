@@ -24,7 +24,7 @@ Authorization server (per device):
 - `POST /oauth/<DEVICE_ID>/register` — Dynamic Client Registration for public PKCE clients.
 - `GET /oauth/<DEVICE_ID>/authorize` — Authorization Code + PKCE S256.
 - `GET|POST /oauth/<DEVICE_ID>/consent` — Cloudflare-hosted approval page; requires the short-lived pairing code generated in the Android app.
-- `POST /oauth/<DEVICE_ID>/token` — one-time code exchange with PKCE verification.
+- `POST /oauth/<DEVICE_ID>/token` — one-time code exchange with PKCE verification and rotating refresh-token grant.
 - `POST /device/<DEVICE_ID>/pairing-code` — owner-authenticated creation of a five-minute pairing code.
 - `POST /device/<DEVICE_ID>/manual-token` — owner-authenticated creation of a one-year manual bearer token.
 - `POST /device/<DEVICE_ID>/revoke-tokens` — owner-authenticated revocation of all access tokens for that device.
@@ -37,9 +37,10 @@ The Android app requests a six-digit, one-time pairing code through its independ
 
 ## Token model
 
-- Generate high-entropy opaque access tokens.
+- Generate high-entropy opaque access tokens and rotating refresh tokens when `offline_access` is requested.
 - Store only SHA-256 hashes in the per-device Durable Object.
 - Bind each token to client ID, exact resource/audience, scopes, and expiry.
+- Rotate refresh tokens on use and reject replay; owner revocation deletes both access and refresh token hashes.
 - Validate the Authorization: Bearer header on every MCP POST before forwarding to the phone.
 - Support revocation and expiry; never log raw codes or tokens.
 - Preserve the separate Android-to-Cloudflare device credential. It must not be reused as an OAuth access token.
