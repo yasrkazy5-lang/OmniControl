@@ -49,6 +49,8 @@ import com.omnicontrol.security.ControlSafetyState
 import com.omnicontrol.security.DeviceIdentity
 import com.omnicontrol.security.PermissionStatus
 import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
 
 private val Background = Color(0xFF070B08)
 private val Panel = Color(0xFF101A13)
@@ -62,6 +64,9 @@ class MainActivity : ComponentActivity() {
     private val controlEnabledState = mutableStateOf(true)
     private val relayState = mutableStateOf("Connecting")
     private val mcpUrlState = mutableStateOf("")
+    private val pairingCodeState = mutableStateOf("")
+    private val manualTokenState = mutableStateOf("")
+    private val tokenActionState = mutableStateOf("Ready")
     private val relayReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             relayState.value = if (intent?.getBooleanExtra("connected", false) == true) "Connected" else "Disconnected / retrying"
@@ -95,6 +100,12 @@ class MainActivity : ComponentActivity() {
                     mcpStatus = if (McpServerService.isRunning) "Running (local bridge)" else "Failed to start",
                     relayStatus = relayState.value,
                     mcpUrl = mcpUrlState.value,
+                    pairingCode = pairingCodeState.value,
+                    manualToken = manualTokenState.value,
+                    tokenActionStatus = tokenActionState.value,
+                    onGeneratePairingCode = { requestDeviceCredential("pairing-code", "pairing_code") { pairingCodeState.value = it } },
+                    onGenerateManualToken = { requestDeviceCredential("manual-token", "access_token") { manualTokenState.value = it } },
+                    onRevokeManualTokens = { requestDeviceCredential("revoke-tokens", "revoked") { manualTokenState.value = ""; tokenActionState.value = "Tokens revoked: $it" } },
                     accessibility = accessibilityState.value,
                     overlay = overlayState.value,
                     controlEnabled = controlEnabledState.value,
@@ -174,6 +185,32 @@ class MainActivity : ComponentActivity() {
             if (PermissionStatus.accessibilityEnabled(this)) "Enabled" else "Not enabled"
         overlayState.value =
             if (PermissionStatus.overlayGranted(this)) "Granted" else "Not granted"
+    }
+
+    private fun requestDeviceCredential(endpoint: String, responseField: String, onSuccess: (String) -> Unit) {
+        tokenActionState.value = "Working…"
+        Thread {
+            var connection: HttpURLConnection? = null
+            try {
+                val credential = McpCredentialStore(this).getOrCreateToken()
+                connection = (URL("${McpRelayService.RELAY_BASE_URL}/device/${identity.deviceId}/$endpoint").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 15000
+                    readTimeout = 15000
+                    doOutput = true
+                    setRequestProperty("Authorization", "Bearer $credential")
+                    setRequestProperty("Content-Type", "application/json")
+                }
+                connection.outputStream.use { it.write("{}".toByteArray()) }
+                val stream = if (connection.responseCode in 200..299) connection.inputStream else connection.errorStream
+                val payload = stream.bufferedReader().use { it.readText() }
+                if (connection.responseCode !in 200..299) throw IllegalStateException(JSONObject(payload).optString("error", "HTTP ${connection.responseCode}"))
+                val value = JSONObject(payload).optString(responseField)
+                runOnUiThread { onSuccess(value); tokenActionState.value = "Ready" }
+            } catch (error: Exception) {
+                runOnUiThread { tokenActionState.value = "Failed: ${error.message ?: "network error"}"; Toast.makeText(this, tokenActionState.value, Toast.LENGTH_LONG).show() }
+            } finally { connection?.disconnect() }
+        }.start()
     }
 
     private fun copyText(label: String, value: String) {
