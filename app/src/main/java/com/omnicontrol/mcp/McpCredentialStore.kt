@@ -34,7 +34,18 @@ class McpCredentialStore(context: Context) {
         }
         val key = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }
             .joinToString("") { "%02x".format(it) }
-        prefs.edit().putString(ENCRYPTED_PUBLIC_LINK_KEY, encrypt(key)).apply()
+        prefs.edit().putString(ENCRYPTED_PUBLIC_LINK_KEY, encrypt(key)).commit()
+        return key
+    }
+
+    /** Replaces the per-device public URL secret. The relay must reconnect to activate it. */
+    @Synchronized
+    fun rotatePublicLinkKey(): String {
+        val key = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }
+            .joinToString("") { "%02x".format(it) }
+        check(prefs.edit().putString(ENCRYPTED_PUBLIC_LINK_KEY, encrypt(key)).commit()) {
+            "Could not persist the new MCP link key"
+        }
         return key
     }
 
