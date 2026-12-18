@@ -18,7 +18,7 @@ class DeviceIdentity(context: Context) {
         get() {
             val existing = prefs.getString(KEY_DEVICE_ID, null)
             if (existing != null) return existing
-            val created = "OC-" + UUID.randomUUID().toString().replace("-", "").take(12).uppercase()
+            val created = "OC-" + UUID.randomUUID().toString().replace("-", "").take(32).uppercase()
             prefs.edit().putString(KEY_DEVICE_ID, created).apply()
             return created
         }
