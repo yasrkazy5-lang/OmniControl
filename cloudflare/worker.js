@@ -205,7 +205,7 @@ export class DeviceRelay {
     const client = await this.state.storage.get("client:" + pending.clientId);
     return html(`<p><strong>${escapeHtml(client?.name || "MCP client")}</strong> wants to connect to this device:</p><p><code>${escapeHtml(pending.deviceId)}</code></p><p>Requested permissions: <strong>${escapeHtml(pending.scope)}</strong> (tools and device actions remain subject to Android safety settings).</p>
       <p>Paste the one-time authorization token generated inside the OmniControl Android app. The token expires after five minutes.</p>
-      <form method="post" action="/oauth/${escapeHtml(pending.deviceId)}/consent"><input type="hidden" name="request_id" value="${escapeHtml(id)}"><label for="token">Token</label><input id="token" name="pairing_token" type="password" required autocomplete="off" spellcheck="false"><button name="decision" value="approve">Approve &amp; Connect</button><button class="deny" name="decision" value="deny">Deny</button></form><p class="hint">Only approve if you started this connection from your own MCP client.</p>`);
+      <form method="post" action="/oauth/${escapeHtml(pending.deviceId)}/consent"><input type="hidden" name="request_id" value="${escapeHtml(id)}"><label for="token">Token</label><input id="token" name="pairing_token" type="text" inputmode="text" autocapitalize="off" autocorrect="off" required maxlength="64" autocomplete="off" spellcheck="false"><button name="decision" value="approve">Approve &amp; Connect</button><button class="deny" name="decision" value="deny">Deny</button></form><p class="hint">Only approve if you started this connection from your own MCP client.</p>`);
   }
 
   async approve(request) {
@@ -216,7 +216,7 @@ export class DeviceRelay {
       await this.state.storage.delete("auth:" + id);
       return html("<p>Connection denied. You can close this page.</p>");
     }
-    const supplied = String(form.get("pairing_token") || "");
+    const supplied = String(form.get("pairing_token") || "").trim();
     const suppliedHash = /^[A-Za-z0-9_-]{40,64}$/.test(supplied) ? await sha256(supplied) : "";
     const pairingKey = suppliedHash ? "pairing:" + suppliedHash : "";
     const pairing = pairingKey ? await this.state.storage.get(pairingKey) : null;
@@ -224,12 +224,16 @@ export class DeviceRelay {
     if (Date.now() - attemptWindow.startedAt > 5 * 60 * 1000) { attemptWindow.startedAt = Date.now(); attemptWindow.count = 0; }
     if (attemptWindow.count >= 20) return html("<p>Too many code attempts on this device. Wait five minutes and generate a new pairing code.</p>");
     if (!pairing || pairing.expiresAt <= Date.now()) {
+      const reason = !supplied ? "TOKEN_EMPTY" : !suppliedHash ? "TOKEN_FORMAT_INVALID" : !pairing ? "TOKEN_NOT_FOUND_FOR_THIS_DEVICE" : "TOKEN_EXPIRED";
+      console.warn(JSON.stringify({ event: "oauth_pairing_rejected", reason, deviceId: pending.deviceId, requestId: id, suppliedLength: supplied.length }));
       pending.attempts = (pending.attempts || 0) + 1;
       attemptWindow.count += 1;
       await this.state.storage.put("pairingAttemptWindow", attemptWindow);
       if (pending.attempts >= 5) await this.state.storage.delete("auth:" + id);
       else await this.state.storage.put("auth:" + id, pending);
-      return html(pending.attempts >= 5 ? "<p>Too many attempts. Start a new authorization request.</p>" : "<p>Invalid or expired token. Try again or generate a new token in OmniControl.</p>");
+      return html(pending.attempts >= 5
+        ? "<p>Too many attempts. Start a new authorization request.</p>"
+        : "<p>Pairing check failed: <strong>" + reason + "</strong>. Copy a fresh token from the same device and paste it without changing it.</p>");
     }
     await this.state.storage.delete(pairingKey);
     const code = randomToken(32);
