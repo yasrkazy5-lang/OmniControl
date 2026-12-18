@@ -74,7 +74,7 @@ async function approve(relay, requestId, pairingToken) {
   const form = new URLSearchParams({ request_id: requestId, pairing_token: pairingToken, decision: "approve" });
   return relay.approve(new Request("https://device/oauth/consent", {
     method: "POST",
-    headers: { "content-type": "application/x-www-form-urlencoded" },
+    headers: { "content-type": "application/x-www-form-urlencoded", "x-omnicontrol-device-id": DEVICE_ID, "x-omnicontrol-origin": PUBLIC_ORIGIN },
     body: form
   }));
 }
