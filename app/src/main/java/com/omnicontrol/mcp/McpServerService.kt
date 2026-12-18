@@ -266,22 +266,26 @@ class McpServerService : Service() {
                     }
                 }
                 "omnicontrol_tap" -> {
-                    val sensitive = args.optBoolean("sensitive", false)
-                    val approved = !sensitive || ActionApprovalManager.request(
+                    val x = args.optDouble("x", 0.5).coerceIn(0.0, 1.0)
+                    val y = args.optDouble("y", 0.5).coerceIn(0.0, 1.0)
+                    val metrics = resources.displayMetrics
+                    val connected = AccessibilityController.isConnected()
+                    val sensitiveTarget = connected && AccessibilityController.isSensitiveTarget(
+                        x, y, metrics.widthPixels, metrics.heightPixels
+                    )
+                    val needsApproval = args.optBoolean("sensitive", false) || sensitiveTarget
+                    val approved = !needsApproval || ActionApprovalManager.request(
                         this@McpServerService,
-                        "AI requests a sensitive screen tap. Approve only if you recognize this action."
+                        "AI requests a tap on a potentially sensitive control. Review the screen before approving."
                     )
                     if (!approved) {
-                        toolError(id, "Sensitive action was denied, timed out, or no approval overlay is active")
-                    } else if (!AccessibilityController.isConnected()) {
+                        toolError(id, "Sensitive tap was denied, timed out, or no approval overlay is active")
+                    } else if (!connected) {
                         toolError(id, "Enable OmniControl Accessibility in Android settings first")
                     } else {
-                        val x = args.optDouble("x", 0.5).coerceIn(0.0, 1.0)
-                        val y = args.optDouble("y", 0.5).coerceIn(0.0, 1.0)
                         if (FloatingControlService.isRunning) {
                             OverlayCommandBus.publishPointer(this@McpServerService, x, y, true, true)
                         }
-                        val metrics = resources.displayMetrics
                         val success = AccessibilityController.tap(x, y, metrics.widthPixels, metrics.heightPixels)
                         if (FloatingControlService.isRunning) {
                             OverlayCommandBus.publishPointer(this@McpServerService, x, y, false, true)
