@@ -60,7 +60,13 @@ class FloatingControlService : Service() {
         }
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         registerCommandReceiver()
-        showBubble()
+        try {
+            showBubble()
+            isRunning = true
+        } catch (_: Exception) {
+            isRunning = false
+            stopSelf()
+        }
     }
 
     private fun registerCommandReceiver() {
@@ -203,10 +209,16 @@ class FloatingControlService : Service() {
         panel = null
         pointer = null
         bubble = null
+        isRunning = false
         super.onDestroy()
     }
 
-    override fun onBind(intent: Intent?): IBinder? = null\n\n    companion object {\n        @Volatile var isRunning: Boolean = false\n            private set\n    }
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        @Volatile var isRunning: Boolean = false
+            private set
+    }
 
     private inner class DragTouchListener(private val onTap: () -> Unit) : View.OnTouchListener {
         private var downX = 0f
