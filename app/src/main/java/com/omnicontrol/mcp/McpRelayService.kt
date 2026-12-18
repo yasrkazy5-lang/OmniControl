@@ -157,7 +157,7 @@ class McpRelayService : Service() {
             private set
         const val ACTION_CONNECTION_STATE = "com.omnicontrol.action.RELAY_CONNECTION_STATE"
         const val ACTION_RECONNECT = "com.omnicontrol.action.RECONNECT_RELAY"
-        const val RELAY_BASE_URL = "https://omnicontrol-relay.yasrkazy5.workers.dev"
+        const val RELAY_BASE_URL = "https://omnicontrol-relay-staging.yasrkazy5.workers.dev"
         private const val LOCAL_MCP_URL = "http://127.0.0.1:8765/mcp"
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
     }
