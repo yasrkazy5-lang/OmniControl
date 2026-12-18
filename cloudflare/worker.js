@@ -161,7 +161,7 @@ export class DeviceRelay {
 
   async handleMcp(request) {
     const token = bearer(request);
-    if (!token) return json({ error: "invalid_token" }, 401, { "www-authenticate": `Bearer resource_metadata="${new URL(request.url).origin}/.well-known/oauth-protected-resource/mcp/${this.env.DEVICE_ID || ""}"` });
+    if (!token) { const deviceId = request.headers.get("x-omnicontrol-device-id") || ""; return json({ error: "invalid_token" }, 401, { "www-authenticate": `Bearer resource_metadata="${new URL(request.url).origin}/.well-known/oauth-protected-resource/mcp/${deviceId}"` }); }
     const hash = await sha256(token), record = await this.state.storage.get("oauth-token:" + hash);
     if (!record || record.expiresAt < Date.now()) return json({ error: "invalid_token" }, 401);
     const activeSocket = this.state.getWebSockets().find((s) => s.readyState === WebSocket.OPEN);
@@ -208,7 +208,7 @@ export default {
     if (oauth) { const forwarded = new Request("https://device" + ({register:"/oauth/register",authorize:"/oauth/authorize",consent:"/oauth/consent",token:"/oauth/token"}[oauth[2]], request); forwarded.headers.set("x-omnicontrol-device-id", deviceId); return stub.fetch(forwarded); }
     if (pairing) return stub.fetch(new Request("https://device/" + pairing[2], request));
     if (connect) return stub.fetch(new Request("https://device/connect", request));
-    if (mcp) return stub.fetch(new Request("https://device/mcp", request));
+    if (mcp) { const forwarded = new Request("https://device/mcp", request); forwarded.headers.set("x-omnicontrol-device-id", deviceId); return stub.fetch(forwarded); }
     return json({ error: "Not found" }, 404);
   }
 };
