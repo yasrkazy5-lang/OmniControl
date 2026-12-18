@@ -40,7 +40,13 @@ class McpRelayService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        connect()
+        if (intent?.action == ACTION_RECONNECT) {
+            socket?.close(1000, "MCP link key rotated")
+            handler.removeCallbacks(reconnectRunnable)
+            handler.postDelayed(reconnectRunnable, 500)
+        } else {
+            connect()
+        }
         return START_STICKY
     }
 
@@ -150,6 +156,7 @@ class McpRelayService : Service() {
         @Volatile var isConnected: Boolean = false
             private set
         const val ACTION_CONNECTION_STATE = "com.omnicontrol.action.RELAY_CONNECTION_STATE"
+        const val ACTION_RECONNECT = "com.omnicontrol.action.RECONNECT_RELAY"
         const val RELAY_BASE_URL = "https://omnicontrol-relay.yasrkazy5.workers.dev"
         private const val LOCAL_MCP_URL = "http://127.0.0.1:8765/mcp"
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
