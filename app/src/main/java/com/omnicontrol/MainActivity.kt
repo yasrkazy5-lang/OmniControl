@@ -143,7 +143,6 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         private const val MCP_NAME = "OmniControl"
-        // Loopback is intentionally local-only. Remote access requires a secure HTTPS relay.
     }
 }
 
@@ -187,14 +186,14 @@ private fun Dashboard(
             ) {
                 Text("MCP CONNECTION", color = Neon, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 Text(deviceId, color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.Bold)
-                Text("Local MCP endpoint", color = Muted, fontSize = 11.sp)
+                Text("Remote MCP endpoint", color = Muted, fontSize = 11.sp)
                 Text(mcpUrl, color = Color.White, fontSize = 12.sp)
                 Button(
                     onClick = onCopyMcp,
                     modifier = Modifier.fillMaxWidth(),
                     colors = ButtonDefaults.buttonColors(containerColor = Neon),
                     shape = RoundedCornerShape(12.dp)
-                ) { Text("COPY MCP CONFIG", fontWeight = FontWeight.Bold) }
+                ) { Text("COPY MCP", fontWeight = FontWeight.Bold) }
                 Button(
                     onClick = onCopyName,
                     modifier = Modifier.fillMaxWidth(),
@@ -202,7 +201,7 @@ private fun Dashboard(
                     shape = RoundedCornerShape(12.dp)
                 ) { Text("COPY MCP NAME", color = Color.White, fontWeight = FontWeight.Bold) }
                 Text(
-                    "Copies the endpoint and device authorization header. Local to this Android device; remote AI access needs a secure HTTPS relay.",
+                    "Copies the remote HTTPS endpoint and device authorization header. Treat the copied configuration as a password.",
                     color = Muted, fontSize = 10.sp
                 )
             }
