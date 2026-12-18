@@ -35,6 +35,8 @@ export class DeviceRelay {
     const path = url.pathname;
     if (path === "/connect") return this.connectDevice(request);
     if (path === "/pairing-code" && request.method === "POST") return this.createPairingCode(request);
+    if (path === "/manual-token" && request.method === "POST") return this.createManualToken(request);
+    if (path === "/revoke-tokens" && request.method === "POST") return this.revokeTokens(request);
     if (path === "/oauth/register" && request.method === "POST") return this.registerClient(request);
     if (path === "/oauth/authorize" && request.method === "GET") return this.authorize(request);
     if (path === "/oauth/consent" && request.method === "GET") return this.consentPage(request);
@@ -56,6 +58,22 @@ export class DeviceRelay {
     for (const existing of this.state.getWebSockets()) { try { existing.close(4001, "Replaced device session"); } catch {} }
     this.state.acceptWebSocket(server); this.socket = server;
     return new Response(null, { status: 101, webSocket: client });
+  }
+
+  async createManualToken(request) {
+    const token = bearer(request), storedHash = await this.state.storage.get("deviceCredentialHash");
+    if (!storedHash || !token || await sha256(token) !== storedHash) return json({ error: "Unauthorized" }, 401);
+    const accessToken = randomToken(32), tokenHash = await sha256(accessToken);
+    await this.state.storage.put("oauth-token:" + tokenHash, { clientId: "manual-device-owner", scope: "mcp", manual: true, createdAt: Date.now(), expiresAt: Date.now()+365*24*60*60*1000 });
+    return json({ access_token: accessToken, token_type: "Bearer", expires_in: 31536000, scope: "mcp" });
+  }
+
+  async revokeTokens(request) {
+    const token = bearer(request), storedHash = await this.state.storage.get("deviceCredentialHash");
+    if (!storedHash || !token || await sha256(token) !== storedHash) return json({ error: "Unauthorized" }, 401);
+    const items = await this.state.storage.list({ prefix: "oauth-token:" });
+    for (const key of items.keys()) await this.state.storage.delete(key);
+    return json({ revoked: items.size });
   }
 
   async createPairingCode(request) {
@@ -188,7 +206,7 @@ export default {
     if (resourceMeta) return json({ resource: origin + "/mcp/" + deviceId, authorization_servers: [origin + "/oauth/" + deviceId], bearer_methods_supported: ["header"], scopes_supported: ["mcp"] });
     if (serverMeta) return json({ issuer: origin + "/oauth/" + deviceId, authorization_endpoint: origin + "/oauth/" + deviceId + "/authorize", token_endpoint: origin + "/oauth/" + deviceId + "/token", registration_endpoint: origin + "/oauth/" + deviceId + "/register", response_types_supported: ["code"], grant_types_supported: ["authorization_code"], code_challenge_methods_supported: ["S256"], token_endpoint_auth_methods_supported: ["none"], scopes_supported: ["mcp"] });
     if (oauth) { const forwarded = new Request("https://device" + ({register:"/oauth/register",authorize:"/oauth/authorize",consent:"/oauth/consent",token:"/oauth/token"}[oauth[2]], request); forwarded.headers.set("x-omnicontrol-device-id", deviceId); return stub.fetch(forwarded); }
-    if (pairing) return stub.fetch(new Request("https://device/pairing-code", request));
+    if (pairing) return stub.fetch(new Request("https://device/" + pairing[2], request));
     if (connect) return stub.fetch(new Request("https://device/connect", request));
     if (mcp) return stub.fetch(new Request("https://device/mcp", request));
     return json({ error: "Not found" }, 404);
