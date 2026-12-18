@@ -117,7 +117,7 @@ export class DeviceRelay {
     const client = await this.state.storage.get("client:" + pending.clientId);
     return html(`<p><strong>${escapeHtml(client?.name || "MCP client")}</strong> wants to connect to this OmniControl device and use its MCP tools.</p>
       <p>Enter the one-time pairing code shown inside the OmniControl Android app. The code expires after five minutes.</p>
-      <form method="post" action="/oauth/consent"><input type="hidden" name="request_id" value="${escapeHtml(id)}"><label for="code">Device pairing code</label><input id="code" name="pairing_code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required autocomplete="one-time-code"><button name="decision" value="approve">Approve &amp; Connect</button><button class="deny" name="decision" value="deny">Deny</button></form><p class="hint">Only approve if you started this connection from your own MCP client.</p>`);
+      <form method="post" action="/oauth/${escapeHtml(pending.deviceId)}/consent"><input type="hidden" name="request_id" value="${escapeHtml(id)}"><label for="code">Device pairing code</label><input id="code" name="pairing_code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required autocomplete="one-time-code"><button name="decision" value="approve">Approve &amp; Connect</button><button class="deny" name="decision" value="deny">Deny</button></form><p class="hint">Only approve if you started this connection from your own MCP client.</p>`);
   }
 
   async approve(request) {
