@@ -107,7 +107,8 @@ export class DeviceRelay {
     const redirectUri = u.searchParams.get("redirect_uri") || "";
     const challenge = u.searchParams.get("code_challenge") || "";
     const state = u.searchParams.get("state") || "";
-    if (!deviceId || resource !== expectedResource || (u.searchParams.get("scope") && !u.searchParams.get("scope").split(/\s+/).includes("mcp")) || u.searchParams.get("response_type") !== "code" || !client || !client.redirectUris.includes(redirectUri) ||
+    const requestedScopes = (u.searchParams.get("scope") || "mcp").split(/\s+/).filter(Boolean);
+    if (!deviceId || resource !== expectedResource || requestedScopes.length !== 1 || requestedScopes[0] !== "mcp" || u.searchParams.get("response_type") !== "code" || !client || !client.redirectUris.includes(redirectUri) ||
         u.searchParams.get("code_challenge_method") !== "S256" || !/^[A-Za-z0-9_-]{43,128}$/.test(challenge) ||
         !state || state.length > 512) return json({ error: "invalid_request" }, 400);
     const requestId = randomToken(24);
