@@ -100,7 +100,7 @@ class MainActivity : ComponentActivity() {
                     pairingCode = pairingCodeState.value,
                     manualToken = manualTokenState.value,
                     tokenActionStatus = tokenActionState.value,
-                    onGeneratePairingCode = { requestDeviceCredential("pairing-code", "pairing_code") { pairingCodeState.value = it } },
+                    onGeneratePairingCode = { requestDeviceCredential("pairing-code", "pairing_token") { pairingCodeState.value = it } },
                     onCopyPairingCode = { if (pairingCodeState.value.isNotBlank()) copyText("Pairing code", pairingCodeState.value) },
                     onCopyManualToken = { if (manualTokenState.value.isNotBlank()) copyText("OmniControl access token", manualTokenState.value) },
                     onGenerateManualToken = { requestDeviceCredential("manual-token", "access_token") { manualTokenState.value = it } },
@@ -274,10 +274,10 @@ private fun Dashboard(
                     shape = RoundedCornerShape(12.dp)
                 ) { Text("COPY MCP NAME", color = Color.White, fontWeight = FontWeight.Bold) }
                 Text("OAuth 2.1 + PKCE endpoint. Access requires an approved token.", color = Muted, fontSize = 10.sp)
-                Button(onClick = onGeneratePairingCode, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1B2B20)), shape = RoundedCornerShape(12.dp)) { Text("GENERATE 5-MINUTE PAIRING CODE", color = Color.White) }
+                Button(onClick = onGeneratePairingCode, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1B2B20)), shape = RoundedCornerShape(12.dp)) { Text("GENERATE 5-MINUTE TOKEN", color = Color.White) }
                 if (pairingCode.isNotBlank()) {
-                    Text("PAIRING CODE: $pairingCode", color = Neon, fontSize = 23.sp, fontWeight = FontWeight.Bold)
-                    Button(onClick = onCopyPairingCode, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1B2B20))) { Text("COPY PAIRING CODE", color = Color.White) }
+                    Text("TOKEN: $pairingCode", color = Neon, fontSize = 23.sp, fontWeight = FontWeight.Bold)
+                    Button(onClick = onCopyPairingCode, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1B2B20))) { Text("COPY TOKEN", color = Color.White) }
                 }
                 Button(onClick = onGenerateManualToken, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Neon), shape = RoundedCornerShape(12.dp)) { Text("GENERATE MANUAL ACCESS TOKEN", fontWeight = FontWeight.Bold) }
                 if (manualToken.isNotBlank()) {
