@@ -56,7 +56,7 @@ class MainActivity : ComponentActivity() {
         identity = DeviceIdentity(this)
         refreshPermissionStates()
         val keyReady = identity.ensureSigningKey()
-        startService(Intent(this, McpServerService::class.java))
+        startForegroundService(Intent(this, McpServerService::class.java))
 
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(
@@ -86,7 +86,7 @@ class MainActivity : ComponentActivity() {
                     },
                     onFloatingControl = {
                         if (PermissionStatus.overlayGranted(this)) {
-                            startService(Intent(this, FloatingControlService::class.java))
+                            startForegroundService(Intent(this, FloatingControlService::class.java))
                             Toast.makeText(this, "Floating AI bubble started", Toast.LENGTH_SHORT).show()
                         } else {
                             startActivity(
