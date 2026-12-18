@@ -227,7 +227,7 @@ test("wrong authorization token cannot authorize a client", async () => {
   const requestId = await startAuthorization(relay, clientId, verifier);
   const denied = await approve(relay, requestId, "invalid-token-value-that-is-long-enough-to-fail-check");
   assert.equal(denied.status, 200);
-  assert.match(await denied.text(), /Invalid or expired token/);
+  assert.match(await denied.text(), /TOKEN_NOT_FOUND_FOR_THIS_DEVICE/);
   assert.equal((await storage.list({ prefix: "pairing:" })).size, 1);
 });
 
