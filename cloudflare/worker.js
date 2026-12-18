@@ -82,9 +82,9 @@ export class DeviceRelay {
     const token = bearer(request);
     const storedHash = await this.state.storage.get("deviceCredentialHash");
     if (!storedHash || !token || await sha256(token) !== storedHash) return json({ error: "Unauthorized" }, 401);
-    const token = randomToken(32);
-    await this.state.storage.put("pairingCode", { hash: await sha256(token), expiresAt: Date.now() + 5 * 60 * 1000 });
-    return json({ pairing_token: token, expires_in: 300 });
+    const pairingToken = randomToken(32);
+    await this.state.storage.put("pairingCode", { hash: await sha256(pairingToken), expiresAt: Date.now() + 5 * 60 * 1000 });
+    return json({ pairing_token: pairingToken, expires_in: 300 });
   }
 
   async registerClient(request) {
