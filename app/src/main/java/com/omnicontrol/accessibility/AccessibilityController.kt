@@ -36,6 +36,17 @@ object AccessibilityController {
         return latch.await(3, TimeUnit.SECONDS) && result.get()
     }
 
+    fun readScreen(): String {
+        val active = service ?: return "Accessibility service is not connected"
+        val latch = CountDownLatch(1)
+        val result = arrayOf("Screen read timed out")
+        mainHandler.post {
+            result[0] = active.visibleScreenSnapshot()
+            latch.countDown()
+        }
+        return if (latch.await(3, TimeUnit.SECONDS)) result[0] else "Screen read timed out"
+    }
+
     fun isSensitiveTarget(x: Double, y: Double, width: Int, height: Int): Boolean {
         val active = service ?: return false
         val latch = CountDownLatch(1)
