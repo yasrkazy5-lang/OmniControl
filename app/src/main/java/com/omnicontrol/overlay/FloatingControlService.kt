@@ -206,7 +206,7 @@ class FloatingControlService : Service() {
         super.onDestroy()
     }
 
-    override fun onBind(intent: Intent?): IBinder? = null
+    override fun onBind(intent: Intent?): IBinder? = null\n\n    companion object {\n        @Volatile var isRunning: Boolean = false\n            private set\n    }
 
     private inner class DragTouchListener(private val onTap: () -> Unit) : View.OnTouchListener {
         private var downX = 0f
