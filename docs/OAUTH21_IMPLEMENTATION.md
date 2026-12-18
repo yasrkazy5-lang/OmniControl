@@ -15,22 +15,25 @@ No device secret, bearer token, or API key may appear in the URL, query string, 
 ## Required OAuth/MCP endpoints
 
 Resource server:
-- `GET /.well-known/oauth-protected-resource` (and device-specific metadata if needed)
+- `GET /.well-known/oauth-protected-resource/mcp/<DEVICE_ID>`
 - `POST /mcp/<DEVICE_ID>`
 - On missing/invalid access token, return 401 with a `WWW-Authenticate: Bearer resource_metadata="..."` challenge.
 
-Authorization server:
-- `GET /.well-known/oauth-authorization-server`
-- `GET /authorize` — authorization-code flow with PKCE S256; validate client, redirect URI, state, resource, and scopes.
-- `POST /token` — exchange one-time authorization code for access token; enforce PKCE verifier, client binding, resource binding, expiry, and single use.
-- `POST /register` — Dynamic Client Registration for public clients, with strict redirect URI and grant/response type validation.
-- `GET /oauth/consent` or equivalent browser page — show the exact device identity and requested scopes.
+Authorization server (per device):
+- `GET /.well-known/oauth-authorization-server/oauth/<DEVICE_ID>`
+- `POST /oauth/<DEVICE_ID>/register` — Dynamic Client Registration for public PKCE clients.
+- `GET /oauth/<DEVICE_ID>/authorize` — Authorization Code + PKCE S256.
+- `GET|POST /oauth/<DEVICE_ID>/consent` — Cloudflare-hosted approval page; requires the short-lived pairing code generated in the Android app.
+- `POST /oauth/<DEVICE_ID>/token` — one-time code exchange with PKCE verification.
+- `POST /device/<DEVICE_ID>/pairing-code` — owner-authenticated creation of a five-minute pairing code.
+- `POST /device/<DEVICE_ID>/manual-token` — owner-authenticated creation of a one-year manual bearer token.
+- `POST /device/<DEVICE_ID>/revoke-tokens` — owner-authenticated revocation of all access tokens for that device.
 
 ## User/device approval
 
 Do not make a browser consent page approve a phone merely because a visitor knows its public device ID.
 
-The Android app must create and display a short-lived, one-time pairing/approval code (or an equivalent explicit in-app approval request). The authenticated device relay registers only a hash of that code with its DeviceRelay Durable Object. The user enters/confirms the code in the OAuth browser page; the code is rate-limited, expires quickly, and is consumed once. The app should show the client name, requested scopes, and explicit Approve/Deny controls where feasible.
+The Android app requests a six-digit, one-time pairing code through its independent device credential. The Durable Object stores only the SHA-256 hash. The browser consent page shows the client name, device ID and requested MCP permission; the user enters the code. It expires after five minutes, is consumed once, and failed attempts are limited per authorization and per device.
 
 ## Token model
 
@@ -48,9 +51,13 @@ The Android app must create and display a short-lived, one-time pairing/approval
 - Preserve JSON-RPC initialize, notifications/initialized, ping, tools/list, and tools/call behavior.
 - Check authorization before forwarding any tool request.
 
+## Manual connection mode
+
+The Android app can issue a one-year opaque bearer token after authenticating to the device endpoint. The user copies this token into an MCP client that supports manual bearer-token configuration. The app can revoke all OAuth and manual access tokens for that device. The raw token is returned only at creation time and is not stored by Cloudflare; only its hash is stored.
+
 ## Rollout safety
 
-1. Implement and test OAuth endpoints on a staging Worker / branch first.
+1. Deploy and test OAuth endpoints on the isolated `omnicontrol-relay-staging` Worker first.
 2. Test metadata discovery, DCR, authorize, token exchange, PKCE failure, wrong audience, expired token, revoked token, and unauthorized MCP calls.
 3. Update Android UI/service for pairing approval and stable URL.
 4. Deploy production Worker only after tests pass.
@@ -60,3 +67,11 @@ The Android app must create and display a short-lived, one-time pairing/approval
 ## Important compatibility note
 
 OpenAI's current MCP authentication guide requires OAuth 2.1 authorization-code + PKCE S256, protected-resource metadata, authorization-server metadata, and resource/audience binding. Prefer CIMD when implemented; DCR remains a supported fallback. Do not claim the integration is complete until a real ChatGPT OAuth connection and tools/list test succeed.
+
+
+## Current implementation state
+
+- OAuth 2.1 PKCE Worker and per-device Durable Object code are on `feature/oauth21-cloudflare`.
+- Isolated Cloudflare staging Worker is deployed; production Worker has not been changed.
+- Android staging build points to the staging Worker.
+- The next gate is Wrangler bundle validation, Android APK build, then live staging OAuth and MCP protocol tests. Do not merge or switch production traffic before those tests pass.
