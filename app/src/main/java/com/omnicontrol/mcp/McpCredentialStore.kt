@@ -26,6 +26,18 @@ class McpCredentialStore(context: Context) {
         return token
     }
 
+    @Synchronized
+    fun getOrCreatePublicLinkKey(): String {
+        val encrypted = prefs.getString(ENCRYPTED_PUBLIC_LINK_KEY, null)
+        if (encrypted != null) {
+            runCatching { decrypt(encrypted) }.getOrNull()?.let { return it }
+        }
+        val key = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }
+            .joinToString("") { "%02x".format(it) }
+        prefs.edit().putString(ENCRYPTED_PUBLIC_LINK_KEY, encrypt(key)).apply()
+        return key
+    }
+
     private fun encrypt(value: String): String {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
@@ -62,5 +74,6 @@ class McpCredentialStore(context: Context) {
     companion object {
         private const val KEY_ALIAS = "omnicontrol_mcp_aes_v1"
         private const val ENCRYPTED_TOKEN = "encrypted_bearer_token"
+        private const val ENCRYPTED_PUBLIC_LINK_KEY = "encrypted_public_link_key"
     }
 }
