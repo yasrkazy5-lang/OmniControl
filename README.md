@@ -57,7 +57,7 @@ Open the repository in Android Studio with JDK 17 and Android SDK 35. A GitHub A
 gradle --no-daemon :app:assembleDebug
 ```
 
-The workflow uploads `app-debug.apk` as an artifact when a run succeeds. The code has not yet been verified by a successful CI build or on a physical phone.
+The workflow uploads `app-debug.apk` as an artifact when a run succeeds. A CI debug APK build has succeeded for the current implementation at commit `525f832`. The later source cleanup commit is awaiting its own CI run; no physical-phone test has been completed yet.
 
 ## Remaining phases
 
