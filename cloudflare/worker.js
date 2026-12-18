@@ -89,7 +89,7 @@ export class DeviceRelay {
     let body; try { body = await request.json(); } catch { return json({ error: "Invalid JSON" }, 400); }
     if (body.token_endpoint_auth_method !== "none") return json({ error: "Only public PKCE clients are supported" }, 400);
     const redirects = Array.isArray(body.redirect_uris) ? body.redirect_uris : [];
-    if (!redirects.length || redirects.length > 10 || redirects.some((u) => typeof u !== "string" || !/^https?:\/\//.test(u))) return json({ error: "Invalid redirect_uris" }, 400);
+    if (!redirects.length || redirects.length > 10 || redirects.some((value) => { try { const parsed = new URL(value); return parsed.protocol !== "https:" && !(parsed.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(parsed.hostname)); } catch { return true; } })) return json({ error: "Invalid redirect_uris" }, 400);
     const clientId = randomToken(24);
     await this.state.storage.put("client:" + clientId, { redirectUris: redirects, name: String(body.client_name || "MCP client").slice(0, 80), createdAt: Date.now() });
     return json({ client_id: clientId, client_id_issued_at: Math.floor(Date.now()/1000), redirect_uris: redirects, token_endpoint_auth_method: "none", grant_types: ["authorization_code"], response_types: ["code"], application_type: "web" }, 201);
@@ -105,7 +105,7 @@ export class DeviceRelay {
     const redirectUri = u.searchParams.get("redirect_uri") || "";
     const challenge = u.searchParams.get("code_challenge") || "";
     const state = u.searchParams.get("state") || "";
-    if (!deviceId || resource !== expectedResource || (u.searchParams.get("scope") && !u.searchParams.get("scope").split(/\\s+/).includes("mcp")) || u.searchParams.get("response_type") !== "code" || !client || !client.redirectUris.includes(redirectUri) ||
+    if (!deviceId || resource !== expectedResource || (u.searchParams.get("scope") && !u.searchParams.get("scope").split(/\s+/).includes("mcp")) || u.searchParams.get("response_type") !== "code" || !client || !client.redirectUris.includes(redirectUri) ||
         u.searchParams.get("code_challenge_method") !== "S256" || !/^[A-Za-z0-9_-]{43,128}$/.test(challenge) ||
         !state || state.length > 512) return json({ error: "invalid_request" }, 400);
     const requestId = randomToken(24);
