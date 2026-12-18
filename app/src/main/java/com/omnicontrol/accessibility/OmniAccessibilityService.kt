@@ -85,7 +85,7 @@ class OmniAccessibilityService : AccessibilityService() {
                 "send", "delete", "remove", "publish", "post", "buy", "purchase", "pay", "confirm",
                 "إرسال", "ارسال", "حذف", "نشر", "شراء", "دفع", "تأكيد", "تاكيد"
             )
-            if (node.isClickable && bounds.contains(x.toInt(), y.toInt()) && sensitiveWords.any(label::contains)) {
+            if (node.isClickable && bounds.contains(x.toInt(), y.toInt()) && sensitiveWords.any { label.contains(it) }) {
                 return true
             }
             for (index in 0 until node.childCount) {
