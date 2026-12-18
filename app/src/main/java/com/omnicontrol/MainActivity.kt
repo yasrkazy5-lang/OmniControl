@@ -66,7 +66,12 @@ class MainActivity : ComponentActivity() {
                     keyStatus = if (keyReady) "Secure key ready" else "Keystore unavailable",
                     accessibility = if (PermissionStatus.accessibilityEnabled(this)) "Enabled" else "Not enabled",
                     overlay = if (PermissionStatus.overlayGranted(this)) "Granted" else "Not granted",
-                    onCopyMcp = {\n                        val token = McpCredentialStore(this).getOrCreateToken()\n                        val config = JSONObject().put("url", MCP_URL)\n                            .put("headers", JSONObject().put("Authorization", "Bearer $token"))\n                        copyText("OmniControl MCP config", config.toString(2))\n                    },
+                    onCopyMcp = {
+                        val token = McpCredentialStore(this).getOrCreateToken()
+                        val config = JSONObject().put("url", MCP_URL)
+                            .put("headers", JSONObject().put("Authorization", "Bearer $token"))
+                        copyText("OmniControl MCP config", config.toString(2))
+                    },
                     onCopyName = { copyText("MCP name", MCP_NAME) }
                 )
             }
