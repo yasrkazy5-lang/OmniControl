@@ -75,9 +75,10 @@ class MainActivity : ComponentActivity() {
                     overlay = overlayState.value,
                     onCopyMcp = {
                         val token = McpCredentialStore(this).getOrCreateToken()
-                        val config = JSONObject()
+                        val serverConfig = JSONObject()
                             .put("url", MCP_URL)
                             .put("headers", JSONObject().put("Authorization", "Bearer $token"))
+                        val config = JSONObject().put("mcpServers", JSONObject().put(MCP_NAME, serverConfig))
                         copyText("OmniControl MCP config", config.toString(2))
                     },
                     onCopyName = { copyText("MCP name", MCP_NAME) },
