@@ -164,6 +164,11 @@ class McpServerService : Service() {
                 )
             ))
             tools.put(toolDefinition(
+                "omnicontrol_list_apps",
+                "Lists launchable apps installed on this Android device with their package names.",
+                objectSchema(JSONObject())
+            ))
+            tools.put(toolDefinition(
                 "omnicontrol_launch_app",
                 "Launches an installed Android app by package name.",
                 objectSchema(
@@ -262,6 +267,21 @@ class McpServerService : Service() {
                         )
                         toolResult(id, "Pointer overlay updated")
                     }
+                }
+                "omnicontrol_list_apps" -> {
+                    val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                    val apps = packageManager.queryIntentActivities(launcherIntent, 0)
+                        .map { it.activityInfo }
+                        .distinctBy { it.packageName }
+                        .sortedBy { it.loadLabel(packageManager).toString().lowercase() }
+                        .take(200)
+                    val result = JSONArray()
+                    apps.forEach { info ->
+                        result.put(JSONObject()
+                            .put("name", info.loadLabel(packageManager).toString())
+                            .put("packageName", info.packageName))
+                    }
+                    toolResult(id, result.toString())
                 }
                 "omnicontrol_launch_app" -> {
                     val packageName = args.optString("packageName")
