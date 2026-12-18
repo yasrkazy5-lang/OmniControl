@@ -104,7 +104,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (::identity.isInitialized) {\n            refreshPermissionStates()\n            if (PermissionStatus.overlayGranted(this) && !FloatingControlService.isRunning) {\n                startForegroundService(Intent(this, FloatingControlService::class.java))\n            }\n        }
+        if (::identity.isInitialized) {
+            refreshPermissionStates()
+            if (PermissionStatus.overlayGranted(this) && !FloatingControlService.isRunning) {
+                startForegroundService(Intent(this, FloatingControlService::class.java))
+            }
+        }
     }
 
     private fun refreshPermissionStates() {
