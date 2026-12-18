@@ -99,9 +99,53 @@ export class DeviceRelay {
     return json({ client_id: clientId, client_id_issued_at: Math.floor(Date.now()/1000), redirect_uris: redirects, token_endpoint_auth_method: "none", grant_types: ["authorization_code", "refresh_token"], response_types: ["code"], application_type: "web" }, 201);
   }
 
+  async resolveClient(clientId) {
+    const registered = await this.state.storage.get("client:" + clientId);
+    if (registered) return registered;
+
+    // ChatGPT may identify itself with a Client ID Metadata Document (CIMD)
+    // instead of calling our Dynamic Client Registration endpoint.
+    let metadataUrl;
+    try {
+      metadataUrl = new URL(clientId);
+      if (metadataUrl.protocol !== "https:" || metadataUrl.hostname !== "chatgpt.com" ||
+          !metadataUrl.pathname.startsWith("/oauth/") || metadataUrl.search || metadataUrl.hash) return null;
+    } catch { return null; }
+
+    try {
+      const response = await fetch(metadataUrl.toString(), {
+        headers: { accept: "application/json" },
+        signal: AbortSignal.timeout(5000)
+      });
+      if (!response.ok) return null;
+      const metadata = await response.json();
+      const methods = Array.isArray(metadata.token_endpoint_auth_methods_supported)
+        ? metadata.token_endpoint_auth_methods_supported
+        : [metadata.token_endpoint_auth_method || "none"];
+      const redirects = Array.isArray(metadata.redirect_uris) ? metadata.redirect_uris : [];
+      if (metadata.client_id !== clientId || !methods.includes("none") ||
+          !redirects.length || redirects.length > 10 ||
+          redirects.some((value) => {
+            try {
+              const parsed = new URL(value);
+              return parsed.protocol !== "https:" &&
+                !(parsed.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(parsed.hostname));
+            } catch { return true; }
+          })) return null;
+      const client = {
+        redirectUris: redirects,
+        name: String(metadata.client_name || metadata.name || "ChatGPT").slice(0, 80),
+        createdAt: Date.now(),
+        cimd: true
+      };
+      await this.state.storage.put("client:" + clientId, client);
+      return client;
+    } catch { return null; }
+  }
+
   async authorize(request) {
     const u = new URL(request.url), clientId = u.searchParams.get("client_id") || "";
-    const client = await this.state.storage.get("client:" + clientId);
+    const client = await this.resolveClient(clientId);
     const deviceId = request.headers.get("x-omnicontrol-device-id") || "";
     const publicOrigin = request.headers.get("x-omnicontrol-origin") || u.origin;
     const expectedResource = publicOrigin + "/mcp/" + deviceId;
@@ -154,7 +198,7 @@ export class DeviceRelay {
     await this.state.storage.put("code:" + await sha256(code), { ...pending, expiresAt: Date.now()+60*1000 });
     await this.state.storage.delete("auth:" + id);
     const target = new URL(pending.redirectUri);
-    target.searchParams.set("code", code); target.searchParams.set("state", pending.state);
+    target.searchParams.set("code", code); target.searchParams.set("state", pending.state); target.searchParams.set("iss", uOrigin(request) + "/oauth/" + pending.deviceId);
     return Response.redirect(target.toString(), 303);
   }
 
@@ -256,7 +300,7 @@ export default {
     if (!deviceId) return json({ error: "Not found" }, 404);
     const origin = url.origin, id = env.DEVICE_RELAY.idFromName(deviceId.toUpperCase()), stub = env.DEVICE_RELAY.get(id);
     if (resourceMeta) return json({ resource: origin + "/mcp/" + deviceId, authorization_servers: [origin + "/oauth/" + deviceId], bearer_methods_supported: ["header"], scopes_supported: ["mcp"] });
-    if (serverMeta) return json({ issuer: origin + "/oauth/" + deviceId, authorization_endpoint: origin + "/oauth/" + deviceId + "/authorize", token_endpoint: origin + "/oauth/" + deviceId + "/token", registration_endpoint: origin + "/oauth/" + deviceId + "/register", response_types_supported: ["code"], grant_types_supported: ["authorization_code", "refresh_token"], code_challenge_methods_supported: ["S256"], token_endpoint_auth_methods_supported: ["none"], scopes_supported: ["mcp", "offline_access"] });
+    if (serverMeta) return json({ issuer: origin + "/oauth/" + deviceId, authorization_response_iss_parameter_supported: true, client_id_metadata_document_supported: true, authorization_endpoint: origin + "/oauth/" + deviceId + "/authorize", token_endpoint: origin + "/oauth/" + deviceId + "/token", registration_endpoint: origin + "/oauth/" + deviceId + "/register", response_types_supported: ["code"], grant_types_supported: ["authorization_code", "refresh_token"], code_challenge_methods_supported: ["S256"], token_endpoint_auth_methods_supported: ["none"], scopes_supported: ["mcp", "offline_access"] });
     if (oauth) { const forwarded = new Request("https://device" + ({register:"/oauth/register",authorize:"/oauth/authorize",consent:"/oauth/consent",token:"/oauth/token"}[oauth[2]]), request); forwarded.headers.set("x-omnicontrol-device-id", deviceId); forwarded.headers.set("x-omnicontrol-origin", origin); return stub.fetch(forwarded); }
     if (pairing) { const forwarded = new Request("https://device/" + pairing[2], request); forwarded.headers.set("x-omnicontrol-device-id", deviceId); forwarded.headers.set("x-omnicontrol-origin", origin); return stub.fetch(forwarded); }
     if (connect) return stub.fetch(new Request("https://device/connect", request));
