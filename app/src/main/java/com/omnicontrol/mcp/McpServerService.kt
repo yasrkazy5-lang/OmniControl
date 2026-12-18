@@ -60,6 +60,7 @@ class McpServerService : Service() {
     companion object {
         @Volatile var isRunning: Boolean = false
             private set
+        private const val PORT = 8765
     }
 
     private inner class LocalMcpServer(private val token: String) :
@@ -229,8 +230,5 @@ class McpServerService : Service() {
         private fun json(status: Response.IStatus, value: JSONObject): Response =
             newFixedLengthResponse(status, "application/json; charset=utf-8", value.toString())
 
-        companion object {
-            const val PORT = 8765
-        }
     }
 }
