@@ -428,12 +428,17 @@ class McpRelayService : Service() {
                         .put("status", httpResponse.code)
                         .put("body", httpResponse.body?.string() ?: "")
                 }
-            }.getOrElse {
+            }.getOrElse { error ->
+                val detail = (error.message ?: error.javaClass.simpleName).take(240)
                 JSONObject()
                     .put("type", "response")
                     .put("id", requestId)
                     .put("status", 502)
-                    .put("body", JSONObject().put("error", "Local MCP request failed").toString())
+                    .put("body", JSONObject()
+                        .put("error", "Local MCP request failed")
+                        .put("detail", detail)
+                        .put("exception", error.javaClass.simpleName)
+                        .toString())
             }
             webSocket.send(response.toString())
         }
