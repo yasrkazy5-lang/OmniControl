@@ -15,15 +15,19 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.LinearLayout
 import android.widget.TextView
+import com.omnicontrol.security.ActionApprovalManager
 import com.omnicontrol.security.PermissionStatus
 import com.omnicontrol.showOngoingControlNotification
 
 class FloatingControlService : Service() {
     private lateinit var windowManager: WindowManager
     private var bubble: View? = null
-    private var panel: TextView? = null
+    private var panel: View? = null
+    private var panelText: TextView? = null
     private var pointer: View? = null
     private var pointerParams: WindowManager.LayoutParams? = null
     private lateinit var bubbleParams: WindowManager.LayoutParams
@@ -46,6 +50,11 @@ class FloatingControlService : Service() {
                         intent.getBooleanExtra("pressed", false),
                         intent.getBooleanExtra("visible", true)
                     )
+                }
+                OverlayCommandBus.ACTION_APPROVAL_REQUEST -> {
+                    val id = intent.getStringExtra("approvalId") ?: return
+                    val description = intent.getStringExtra("description") ?: "Sensitive action"
+                    showApprovalPanel(id, description)
                 }
             }
         }
@@ -73,6 +82,7 @@ class FloatingControlService : Service() {
         val filter = IntentFilter().apply {
             addAction(OverlayCommandBus.ACTION_STATUS)
             addAction(OverlayCommandBus.ACTION_POINTER)
+            addAction(OverlayCommandBus.ACTION_APPROVAL_REQUEST)
         }
         if (Build.VERSION.SDK_INT >= 33) {
             registerReceiver(commandReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
@@ -123,46 +133,101 @@ class FloatingControlService : Service() {
         windowManager.addView(root, bubbleParams)
     }
 
-    private fun togglePanel() {
-        if (panel != null) {
-            panel?.let { runCatching { windowManager.removeView(it) } }
-            panel = null
-        } else {
-            showStatusPanel()
-        }
+    private fun removePanel() {
+        panel?.let { runCatching { windowManager.removeView(it) } }
+        panel = null
+        panelText = null
     }
 
-    private fun showStatusPanel() {
-        val existing = panel
-        if (existing != null) {
-            existing.text = "OMNICONTROL\n$currentStatus"
-            return
-        }
-        val card = TextView(this).apply {
-            text = "OMNICONTROL\n$currentStatus"
-            textSize = 13f
-            setTextColor(Color.WHITE)
-            setPadding(dp(16), dp(14), dp(16), dp(14))
-            background = GradientDrawable().apply {
-                setColor(Color.rgb(12, 28, 18))
-                cornerRadius = dp(18).toFloat()
-                setStroke(dp(1), Color.rgb(40, 120, 70))
-            }
-            elevation = 16f
-        }
-        val params = WindowManager.LayoutParams(
-            dp(260),
+    private fun togglePanel() {
+        if (panel != null) removePanel() else showStatusPanel()
+    }
+
+    private fun panelParams(): WindowManager.LayoutParams =
+        WindowManager.LayoutParams(
+            dp(280),
             WindowManager.LayoutParams.WRAP_CONTENT,
             overlayType(),
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = bubbleParams.x.coerceAtMost(resources.displayMetrics.widthPixels - dp(280)).coerceAtLeast(0)
-            y = (bubbleParams.y + dp(62)).coerceAtMost(resources.displayMetrics.heightPixels - dp(120))
+            x = bubbleParams.x.coerceAtMost(resources.displayMetrics.widthPixels - dp(290)).coerceAtLeast(0)
+            y = (bubbleParams.y + dp(62)).coerceAtMost(resources.displayMetrics.heightPixels - dp(150))
+        }
+
+    private fun showStatusPanel() {
+        panelText?.let {
+            it.text = "OMNICONTROL\n$currentStatus"
+            return
+        }
+        removePanel()
+        val card = TextView(this).apply {
+            text = "OMNICONTROL\n$currentStatus"
+            textSize = 13f
+            setTextColor(Color.WHITE)
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            background = panelBackground()
+            elevation = 16f
         }
         panel = card
-        windowManager.addView(card, params)
+        panelText = card
+        windowManager.addView(card, panelParams())
+    }
+
+    private fun showApprovalPanel(approvalId: String, description: String) {
+        removePanel()
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            background = panelBackground()
+            elevation = 20f
+        }
+        card.addView(TextView(this).apply {
+            text = "CONFIRM SENSITIVE ACTION"
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.rgb(40, 232, 121))
+        })
+        card.addView(TextView(this).apply {
+            text = description
+            textSize = 13f
+            setTextColor(Color.WHITE)
+            setPadding(0, dp(10), 0, dp(12))
+        })
+        val buttons = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+        }
+        buttons.addView(Button(this).apply {
+            text = "DENY"
+            setOnClickListener {
+                ActionApprovalManager.resolve(approvalId, false)
+                removePanel()
+                currentStatus = "DENIED\nAction was not performed"
+                showStatusPanel()
+            }
+        })
+        buttons.addView(Button(this).apply {
+            text = "APPROVE"
+            setTextColor(Color.rgb(4, 16, 8))
+            setBackgroundColor(Color.rgb(40, 232, 121))
+            setOnClickListener {
+                ActionApprovalManager.resolve(approvalId, true)
+                removePanel()
+                currentStatus = "APPROVED\nExecuting requested action"
+                showStatusPanel()
+            }
+        })
+        card.addView(buttons)
+        panel = card
+        windowManager.addView(card, panelParams())
+    }
+
+    private fun panelBackground() = GradientDrawable().apply {
+        setColor(Color.rgb(12, 28, 18))
+        cornerRadius = dp(18).toFloat()
+        setStroke(dp(1), Color.rgb(40, 120, 70))
     }
 
     private fun updatePointer(x: Double, y: Double, pressed: Boolean, visible: Boolean) {
@@ -203,10 +268,9 @@ class FloatingControlService : Service() {
 
     override fun onDestroy() {
         if (receiverRegistered) runCatching { unregisterReceiver(commandReceiver) }
-        panel?.let { runCatching { windowManager.removeView(it) } }
+        removePanel()
         pointer?.let { runCatching { windowManager.removeView(it) } }
         bubble?.let { runCatching { windowManager.removeView(it) } }
-        panel = null
         pointer = null
         bubble = null
         isRunning = false
