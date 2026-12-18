@@ -131,7 +131,10 @@ export class DeviceRelay {
     const supplied = String(form.get("pairing_code") || "");
     const pairing = await this.state.storage.get("pairingCode");
     if (!/^[0-9]{6}$/.test(supplied) || !pairing || pairing.expiresAt < Date.now() || await sha256(supplied) !== pairing.hash) {
-      return html("<p>Invalid or expired pairing code. Generate a new code in OmniControl and try again.</p>");
+      pending.attempts = (pending.attempts || 0) + 1;
+      if (pending.attempts >= 5) await this.state.storage.delete("auth:" + id);
+      else await this.state.storage.put("auth:" + id, pending);
+      return html(pending.attempts >= 5 ? "<p>Too many attempts. Start a new authorization request.</p>" : "<p>Invalid or expired pairing code. Try again or generate a new code in OmniControl.</p>");
     }
     await this.state.storage.delete("pairingCode");
     const code = randomToken(32);
