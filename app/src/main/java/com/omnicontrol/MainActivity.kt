@@ -153,6 +153,7 @@ private fun Dashboard(
     controlEnabled: Boolean,
     onCopyMcp: () -> Unit,
     onCopyName: () -> Unit,
+    onToggleControl: () -> Unit,
     onAccessibilitySettings: () -> Unit,
     onFloatingControl: () -> Unit
 ) {
@@ -223,6 +224,12 @@ private fun Dashboard(
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1B2B20)),
                     shape = RoundedCornerShape(12.dp)
                 ) { Text("OPEN ACCESSIBILITY SETTINGS", color = Color.White) }
+                Button(
+                    onClick = onToggleControl,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(containerColor = if (controlEnabled) Color(0xFF641B1B) else Neon),
+                    shape = RoundedCornerShape(12.dp)
+                ) { Text(if (controlEnabled) "EMERGENCY STOP" else "ENABLE REMOTE CONTROL", color = Color.White, fontWeight = FontWeight.Bold) }
             }
 
             Spacer(Modifier.weight(1f))
