@@ -199,13 +199,14 @@ test("MCP rejects tokens issued for a different resource audience", async () => 
 });
 
 test("protected resource and authorization server metadata use per-device standard paths", async () => {
-  const resourceResponse = await Worker.fetch(new Request(PUBLIC_ORIGIN + "/.well-known/oauth-protected-resource/mcp/" + DEVICE_ID), {});
+  const metadataEnv = { DEVICE_RELAY: { idFromName: (id) => id, get: () => ({}) } };
+  const resourceResponse = await Worker.fetch(new Request(PUBLIC_ORIGIN + "/.well-known/oauth-protected-resource/mcp/" + DEVICE_ID), metadataEnv);
   assert.equal(resourceResponse.status, 200);
   const resource = await resourceResponse.json();
   assert.equal(resource.resource, PUBLIC_ORIGIN + "/mcp/" + DEVICE_ID);
   assert.deepEqual(resource.authorization_servers, [PUBLIC_ORIGIN + "/oauth/" + DEVICE_ID]);
 
-  const authorizationResponse = await Worker.fetch(new Request(PUBLIC_ORIGIN + "/.well-known/oauth-authorization-server/oauth/" + DEVICE_ID), {});
+  const authorizationResponse = await Worker.fetch(new Request(PUBLIC_ORIGIN + "/.well-known/oauth-authorization-server/oauth/" + DEVICE_ID), metadataEnv);
   assert.equal(authorizationResponse.status, 200);
   const authorization = await authorizationResponse.json();
   assert.equal(authorization.issuer, PUBLIC_ORIGIN + "/oauth/" + DEVICE_ID);
