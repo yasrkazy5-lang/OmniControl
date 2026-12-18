@@ -32,6 +32,8 @@ class FloatingControlService : Service() {
     private var pointerParams: WindowManager.LayoutParams? = null
     private lateinit var bubbleParams: WindowManager.LayoutParams
     private var currentStatus = "جاهز لاستقبال أوامر AI\nلا توجد مهمة نشطة"
+    private var currentClientName = "AI"
+    private var bubbleLabel: TextView? = null
     private var receiverRegistered = false
     private var approvalPanelActive = false
 
@@ -51,6 +53,11 @@ class FloatingControlService : Service() {
                         intent.getBooleanExtra("pressed", false),
                         intent.getBooleanExtra("visible", true)
                     )
+                }
+                OverlayCommandBus.ACTION_CLIENT_IDENTITY -> {
+                    currentClientName = intent.getStringExtra("clientName")?.take(48)?.ifBlank { "AI" } ?: "AI"
+                    bubbleLabel?.text = clientInitials(currentClientName)
+                    panelText?.text = "$currentClientName\\n$currentStatus"
                 }
                 OverlayCommandBus.ACTION_APPROVAL_REQUEST -> {
                     val id = intent.getStringExtra("approvalId") ?: return
@@ -84,6 +91,7 @@ class FloatingControlService : Service() {
             addAction(OverlayCommandBus.ACTION_STATUS)
             addAction(OverlayCommandBus.ACTION_POINTER)
             addAction(OverlayCommandBus.ACTION_APPROVAL_REQUEST)
+            addAction(OverlayCommandBus.ACTION_CLIENT_IDENTITY)
         }
         if (Build.VERSION.SDK_INT >= 33) {
             registerReceiver(commandReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
@@ -106,7 +114,7 @@ class FloatingControlService : Service() {
         val root = FrameLayout(this)
         root.setBackgroundColor(Color.TRANSPARENT)
         val circle = TextView(this).apply {
-            text = "AI"
+            text = clientInitials(currentClientName)
             textSize = 15f
             setTextColor(Color.rgb(4, 16, 8))
             typeface = Typeface.DEFAULT_BOLD
@@ -120,6 +128,7 @@ class FloatingControlService : Service() {
         }
         val size = dp(54)
         root.addView(circle, FrameLayout.LayoutParams(size, size))
+        bubbleLabel = circle
         bubbleParams = WindowManager.LayoutParams(
             size, size, overlayType(),
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
@@ -267,6 +276,13 @@ class FloatingControlService : Service() {
             params.y = (y * resources.displayMetrics.heightPixels).toInt() - size / 2
             runCatching { windowManager.updateViewLayout(view, params) }
         }
+    }
+
+    private fun clientInitials(name: String): String = when {
+        name.contains("chatgpt", ignoreCase = true) -> "GPT"
+        name.contains("claude", ignoreCase = true) -> "CL"
+        name.contains("gemini", ignoreCase = true) -> "GM"
+        else -> name.trim().take(2).uppercase().ifBlank { "AI" }
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
