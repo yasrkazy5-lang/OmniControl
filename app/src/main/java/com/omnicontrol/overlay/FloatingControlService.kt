@@ -1,7 +1,10 @@
 package com.omnicontrol.overlay
 
 import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
@@ -20,18 +23,58 @@ import com.omnicontrol.showOngoingControlNotification
 class FloatingControlService : Service() {
     private lateinit var windowManager: WindowManager
     private var bubble: View? = null
-    private var panel: View? = null
+    private var panel: TextView? = null
+    private var pointer: View? = null
+    private var pointerParams: WindowManager.LayoutParams? = null
     private lateinit var bubbleParams: WindowManager.LayoutParams
+    private var currentStatus = "جاهز لاستقبال أوامر AI\nلا توجد مهمة نشطة"
+    private var receiverRegistered = false
+
+    private val commandReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                OverlayCommandBus.ACTION_STATUS -> {
+                    val state = intent.getStringExtra("state") ?: "WORKING"
+                    val message = intent.getStringExtra("message") ?: ""
+                    currentStatus = "$state\n$message"
+                    showStatusPanel()
+                }
+                OverlayCommandBus.ACTION_POINTER -> {
+                    updatePointer(
+                        intent.getDoubleExtra("x", 0.5),
+                        intent.getDoubleExtra("y", 0.5),
+                        intent.getBooleanExtra("pressed", false),
+                        intent.getBooleanExtra("visible", true)
+                    )
+                }
+            }
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
-        showOngoingControlNotification(4102, "OmniControl floating control", "AI control bubble is active")
+        showOngoingControlNotification(4102, "OmniControl floating control", "AI status bubble and pointer are active")
         if (!PermissionStatus.overlayGranted(this)) {
             stopSelf()
             return
         }
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        registerCommandReceiver()
         showBubble()
+    }
+
+    private fun registerCommandReceiver() {
+        val filter = IntentFilter().apply {
+            addAction(OverlayCommandBus.ACTION_STATUS)
+            addAction(OverlayCommandBus.ACTION_POINTER)
+        }
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(commandReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("DEPRECATION")
+            registerReceiver(commandReceiver, filter)
+        }
+        receiverRegistered = true
     }
 
     private fun overlayType(): Int =
@@ -58,7 +101,7 @@ class FloatingControlService : Service() {
             }
             elevation = 12f
         }
-        val size = (54 * resources.displayMetrics.density).toInt()
+        val size = dp(54)
         root.addView(circle, FrameLayout.LayoutParams(size, size))
         bubbleParams = WindowManager.LayoutParams(
             size, size, overlayType(),
@@ -75,44 +118,90 @@ class FloatingControlService : Service() {
     }
 
     private fun togglePanel() {
-        panel?.let {
-            runCatching { windowManager.removeView(it) }
+        if (panel != null) {
+            panel?.let { runCatching { windowManager.removeView(it) } }
             panel = null
+        } else {
+            showStatusPanel()
+        }
+    }
+
+    private fun showStatusPanel() {
+        val existing = panel
+        if (existing != null) {
+            existing.text = "OMNICONTROL\n$currentStatus"
             return
         }
         val card = TextView(this).apply {
-            text = "OMNICONTROL\nجاهز لاستقبال أوامر AI\nلا توجد مهمة نشطة"
+            text = "OMNICONTROL\n$currentStatus"
             textSize = 13f
             setTextColor(Color.WHITE)
-            setPadding(28, 22, 28, 22)
+            setPadding(dp(16), dp(14), dp(16), dp(14))
             background = GradientDrawable().apply {
                 setColor(Color.rgb(12, 28, 18))
-                cornerRadius = 18f
-                setStroke(1, Color.rgb(40, 120, 70))
+                cornerRadius = dp(18).toFloat()
+                setStroke(dp(1), Color.rgb(40, 120, 70))
             }
             elevation = 16f
         }
         val params = WindowManager.LayoutParams(
-            (260 * resources.displayMetrics.density).toInt(),
+            dp(260),
             WindowManager.LayoutParams.WRAP_CONTENT,
             overlayType(),
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = bubbleParams.x.coerceAtMost(
-                resources.displayMetrics.widthPixels - (280 * resources.displayMetrics.density).toInt()
-            ).coerceAtLeast(0)
-            y = (bubbleParams.y + 62 * resources.displayMetrics.density).toInt()
+            x = bubbleParams.x.coerceAtMost(resources.displayMetrics.widthPixels - dp(280)).coerceAtLeast(0)
+            y = (bubbleParams.y + dp(62)).coerceAtMost(resources.displayMetrics.heightPixels - dp(120))
         }
         panel = card
         windowManager.addView(card, params)
     }
 
+    private fun updatePointer(x: Double, y: Double, pressed: Boolean, visible: Boolean) {
+        if (!visible) {
+            pointer?.let { runCatching { windowManager.removeView(it) } }
+            pointer = null
+            pointerParams = null
+            return
+        }
+        val size = dp(if (pressed) 34 else 26)
+        val view = pointer ?: View(this).also {
+            pointer = it
+            val params = WindowManager.LayoutParams(
+                size, size, overlayType(),
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT
+            ).apply { gravity = Gravity.TOP or Gravity.START }
+            pointerParams = params
+            windowManager.addView(it, params)
+        }
+        view.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(if (pressed) Color.argb(105, 40, 232, 121) else Color.argb(35, 40, 232, 121))
+            setStroke(dp(2), Color.rgb(40, 232, 121))
+        }
+        pointerParams?.let { params ->
+            params.width = size
+            params.height = size
+            params.x = (x * resources.displayMetrics.widthPixels).toInt() - size / 2
+            params.y = (y * resources.displayMetrics.heightPixels).toInt() - size / 2
+            runCatching { windowManager.updateViewLayout(view, params) }
+        }
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
     override fun onDestroy() {
+        if (receiverRegistered) runCatching { unregisterReceiver(commandReceiver) }
         panel?.let { runCatching { windowManager.removeView(it) } }
+        pointer?.let { runCatching { windowManager.removeView(it) } }
         bubble?.let { runCatching { windowManager.removeView(it) } }
         panel = null
+        pointer = null
         bubble = null
         super.onDestroy()
     }
