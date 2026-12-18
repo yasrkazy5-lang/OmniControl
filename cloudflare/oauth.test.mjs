@@ -90,11 +90,24 @@ test("pairing token can be generated before the relay WebSocket connects and exp
   const payload = await response.json();
   assert.match(payload.pairing_token, /^[A-Za-z0-9_-]{43}$/);
   assert.equal(payload.expires_in, 300);
-  const stored = await storage.get("pairingCode");
-  assert.equal(stored.hash, await hash(payload.pairing_token));
+  const stored = await storage.get("pairing:" + await hash(payload.pairing_token));
   assert.ok(stored.expiresAt > Date.now());
   assert.ok(stored.expiresAt <= Date.now() + 5 * 60 * 1000);
   assert.equal(await storage.get("deviceCredentialHash"), await hash(DEVICE_CREDENTIAL));
+});
+
+test("generating a newer token does not invalidate a copied token within its five-minute window", async () => {
+  const { relay, storage } = createRelay();
+  const first = await createPairingCode(relay);
+  const second = await createPairingCode(relay);
+  assert.notEqual(first, second);
+  const clientId = await registerClient(relay);
+  const verifier = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~";
+  const requestId = await startAuthorization(relay, clientId, verifier);
+  const approved = await approve(relay, requestId, first);
+  assert.equal(approved.status, 303);
+  assert.equal(await storage.get("pairing:" + await hash(first)), undefined);
+  assert.ok(await storage.get("pairing:" + await hash(second)));
 });
 
 test("OAuth 2.1 PKCE authorization, pairing approval and token exchange", async () => {
@@ -215,7 +228,7 @@ test("wrong authorization token cannot authorize a client", async () => {
   const denied = await approve(relay, requestId, "invalid-token-value-that-is-long-enough-to-fail-check");
   assert.equal(denied.status, 200);
   assert.match(await denied.text(), /Invalid or expired token/);
-  assert.equal(await storage.get("pairingCode") !== undefined, true);
+  assert.equal((await storage.list({ prefix: "pairing:" })).size, 1);
 });
 
 test("manual bearer token is device-bound and owner revocation invalidates it", async () => {
