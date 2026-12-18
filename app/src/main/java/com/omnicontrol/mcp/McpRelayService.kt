@@ -51,6 +51,7 @@ class McpRelayService : Service() {
         val request = Request.Builder()
             .url("$RELAY_BASE_URL/device/$deviceId/connect")
             .header("Authorization", "Bearer $token")
+            .header("X-OmniControl-Link-Key", McpCredentialStore(this).getOrCreatePublicLinkKey())
             .build()
 
         socket = client.newWebSocket(request, object : WebSocketListener() {
