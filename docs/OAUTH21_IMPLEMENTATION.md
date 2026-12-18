@@ -75,4 +75,6 @@ OpenAI's current MCP authentication guide requires OAuth 2.1 authorization-code 
 - OAuth 2.1 PKCE Worker and per-device Durable Object code are on `feature/oauth21-cloudflare`.
 - Isolated Cloudflare staging Worker is deployed; production Worker has not been changed.
 - Android staging build points to the staging Worker.
-- The next gate is Wrangler bundle validation, Android APK build, then live staging OAuth and MCP protocol tests. Do not merge or switch production traffic before those tests pass.
+- GitHub Actions passed Worker syntax validation, OAuth/PKCE/refresh-token unit tests, Wrangler staging dry-run, and Android debug APK build.
+- The staging APK artifact was generated. Physical-phone installation and a real ChatGPT OAuth plus MCP `initialize`/`tools/list` round trip remain outstanding.
+- Do not merge or switch production traffic before those live tests pass.
