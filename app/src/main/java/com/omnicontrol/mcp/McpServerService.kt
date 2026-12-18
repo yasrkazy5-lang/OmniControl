@@ -7,6 +7,7 @@ import com.omnicontrol.accessibility.AccessibilityController
 import com.omnicontrol.overlay.FloatingControlService
 import com.omnicontrol.overlay.OverlayCommandBus
 import com.omnicontrol.security.ActionApprovalManager
+import com.omnicontrol.security.ControlSafetyState
 import com.omnicontrol.security.DeviceIdentity
 import com.omnicontrol.security.PermissionStatus
 import com.omnicontrol.showOngoingControlNotification
@@ -209,6 +210,9 @@ class McpServerService : Service() {
         private fun handleToolCall(id: Any?, params: JSONObject): JSONObject {
             val name = params.optString("name")
             val args = params.optJSONObject("arguments") ?: JSONObject()
+            if (name != "omnicontrol_device_status" && !ControlSafetyState.isEnabled(this@McpServerService)) {
+                return toolError(id, "Emergency stop is active. Re-enable remote control in OmniControl before running actions.")
+            }
             return when (name) {
                 "omnicontrol_device_status" -> {
                     val status = JSONObject()
@@ -217,6 +221,7 @@ class McpServerService : Service() {
                         .put("accessibilityConnected", AccessibilityController.isConnected())
                         .put("overlayGranted", PermissionStatus.overlayGranted(this@McpServerService))
                         .put("overlayRunning", FloatingControlService.isRunning)
+                        .put("remoteControlEnabled", ControlSafetyState.isEnabled(this@McpServerService))
                         .put("mcpTransport", "local-loopback")
                     toolResult(id, status.toString())
                 }
