@@ -33,6 +33,7 @@ class FloatingControlService : Service() {
     private lateinit var bubbleParams: WindowManager.LayoutParams
     private var currentStatus = "جاهز لاستقبال أوامر AI\nلا توجد مهمة نشطة"
     private var receiverRegistered = false
+    private var approvalPanelActive = false
 
     private val commandReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -134,12 +135,14 @@ class FloatingControlService : Service() {
     }
 
     private fun removePanel() {
+        approvalPanelActive = false
         panel?.let { runCatching { windowManager.removeView(it) } }
         panel = null
         panelText = null
     }
 
     private fun togglePanel() {
+        if (approvalPanelActive) return
         if (panel != null) removePanel() else showStatusPanel()
     }
 
@@ -157,6 +160,7 @@ class FloatingControlService : Service() {
         }
 
     private fun showStatusPanel() {
+        if (approvalPanelActive) return
         panelText?.let {
             it.text = "OMNICONTROL\n$currentStatus"
             return
@@ -221,6 +225,7 @@ class FloatingControlService : Service() {
         })
         card.addView(buttons)
         panel = card
+        approvalPanelActive = true
         windowManager.addView(card, panelParams())
     }
 
