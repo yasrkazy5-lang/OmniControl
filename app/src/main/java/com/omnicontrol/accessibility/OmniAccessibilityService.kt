@@ -45,6 +45,35 @@ class OmniAccessibilityService : AccessibilityService() {
         if (!accepted) callback(false)
     }
 
+    internal fun visibleScreenSnapshot(): String {
+        val root = rootInActiveWindow ?: return "No active accessibility window"
+        val output = StringBuilder()
+        val bounds = Rect()
+        var visited = 0
+        fun walk(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || visited >= 300 || output.length >= 14000) return
+            visited++
+            node.getBoundsInScreen(bounds)
+            val label = listOfNotNull(
+                node.text?.toString()?.takeIf { it.isNotBlank() },
+                node.contentDescription?.toString()?.takeIf { it.isNotBlank() }
+            ).distinct().joinToString(" / ").take(180)
+            if (label.isNotBlank() || node.isClickable || node.isEditable) {
+                output.append("  ".repeat(depth.coerceAtMost(8)))
+                    .append(if (node.isClickable) "[CLICK] " else "")
+                    .append(if (node.isEditable) "[EDIT] " else "")
+                    .append(label.ifBlank { node.className?.toString() ?: "element" })
+                    .append(" | bounds=")
+                    .append(bounds.flattenToString())
+                    .append(10.toChar())
+            }
+            for (index in 0 until node.childCount) walk(node.getChild(index), depth + 1)
+        }
+        walk(root, 0)
+        return "SCREEN " + resources.displayMetrics.widthPixels + "x" +
+            resources.displayMetrics.heightPixels + "\n" + output.toString().take(15000)
+    }
+
     internal fun isSensitiveTarget(x: Float, y: Float): Boolean {
         val root = rootInActiveWindow ?: return false
         val bounds = Rect()
