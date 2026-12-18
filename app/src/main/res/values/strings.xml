@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">OmniControl</string>
+    <string name="accessibility_service_description">OmniControl uses accessibility only to carry out actions explicitly requested by a connected AI and allowed by the user.</string>
+</resources>
