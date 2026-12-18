@@ -3,6 +3,7 @@ package com.omnicontrol.mcp
 import android.app.Service
 import android.content.Intent
 import android.os.IBinder
+import com.omnicontrol.accessibility.AccessibilityController
 import com.omnicontrol.overlay.FloatingControlService
 import com.omnicontrol.overlay.OverlayCommandBus
 import com.omnicontrol.security.DeviceIdentity
@@ -73,7 +74,6 @@ class McpServerService : Service() {
                     .put("service", "OmniControl MCP")
                     .put("transport", "local-loopback"))
             }
-
             if (session.uri == "/mcp" && session.method != Method.POST) {
                 return json(
                     Response.Status.METHOD_NOT_ALLOWED,
@@ -110,9 +110,7 @@ class McpServerService : Service() {
                     .put("result", JSONObject()
                         .put("protocolVersion", requestedProtocolVersion)
                         .put("capabilities", JSONObject().put("tools", JSONObject()))
-                        .put("serverInfo", JSONObject()
-                            .put("name", "OmniControl")
-                            .put("version", "0.1.0")))
+                        .put("serverInfo", JSONObject().put("name", "OmniControl").put("version", "0.1.0")))
                 "notifications/initialized" -> return newFixedLengthResponse(
                     Response.Status.ACCEPTED, "application/json", ""
                 )
@@ -133,36 +131,78 @@ class McpServerService : Service() {
             tools.put(toolDefinition(
                 "omnicontrol_device_status",
                 "Returns this Android device identity and permission status. Read-only.",
-                JSONObject().put("type", "object").put("properties", JSONObject())
-                    .put("additionalProperties", false)
+                objectSchema(JSONObject())
             ))
             tools.put(toolDefinition(
                 "omnicontrol_set_task_status",
                 "Shows a short task-progress message in the OmniControl floating bubble. It does not perform phone actions.",
-                JSONObject()
-                    .put("type", "object")
-                    .put("properties", JSONObject()
+                objectSchema(
+                    JSONObject()
                         .put("state", JSONObject().put("type", "string")
                             .put("enum", JSONArray().put("THINKING").put("WORKING").put("WAITING").put("DONE").put("ERROR")))
-                        .put("message", JSONObject().put("type", "string").put("maxLength", 240)))
-                    .put("required", JSONArray().put("message"))
-                    .put("additionalProperties", false)
+                        .put("message", JSONObject().put("type", "string").put("maxLength", 240)),
+                    JSONArray().put("message")
+                )
             ))
             tools.put(toolDefinition(
                 "omnicontrol_move_pointer",
                 "Moves the visible green pointer overlay. The pressed flag only animates the pointer; it does not tap the screen.",
-                JSONObject()
-                    .put("type", "object")
-                    .put("properties", JSONObject()
-                        .put("x", JSONObject().put("type", "number").put("minimum", 0).put("maximum", 1))
-                        .put("y", JSONObject().put("type", "number").put("minimum", 0).put("maximum", 1))
+                objectSchema(
+                    JSONObject()
+                        .put("x", numberSchema())
+                        .put("y", numberSchema())
                         .put("pressed", JSONObject().put("type", "boolean"))
-                        .put("visible", JSONObject().put("type", "boolean")))
-                    .put("required", JSONArray().put("x").put("y"))
-                    .put("additionalProperties", false)
+                        .put("visible", JSONObject().put("type", "boolean")),
+                    JSONArray().put("x").put("y")
+                )
+            ))
+            tools.put(toolDefinition(
+                "omnicontrol_launch_app",
+                "Launches an installed Android app by package name.",
+                objectSchema(
+                    JSONObject().put("packageName", JSONObject().put("type", "string")),
+                    JSONArray().put("packageName")
+                )
+            ))
+            tools.put(toolDefinition(
+                "omnicontrol_tap",
+                "Performs one screen tap through the user-enabled Accessibility Service. Set sensitive=true for actions that send, delete, purchase, or publish; those require userConfirmed=true.",
+                objectSchema(
+                    JSONObject()
+                        .put("x", numberSchema())
+                        .put("y", numberSchema())
+                        .put("sensitive", JSONObject().put("type", "boolean"))
+                        .put("userConfirmed", JSONObject().put("type", "boolean")),
+                    JSONArray().put("x").put("y")
+                )
+            ))
+            tools.put(toolDefinition(
+                "omnicontrol_type_text",
+                "Types into the currently focused non-password field. Sensitive text actions require userConfirmed=true.",
+                objectSchema(
+                    JSONObject()
+                        .put("text", JSONObject().put("type", "string").put("maxLength", 2000))
+                        .put("sensitive", JSONObject().put("type", "boolean"))
+                        .put("userConfirmed", JSONObject().put("type", "boolean")),
+                    JSONArray().put("text")
+                )
+            ))
+            tools.put(toolDefinition(
+                "omnicontrol_go_back",
+                "Performs Android's Back action using the user-enabled Accessibility Service.",
+                objectSchema(JSONObject())
             ))
             return tools
         }
+
+        private fun objectSchema(properties: JSONObject, required: JSONArray = JSONArray()) =
+            JSONObject().put("type", "object")
+                .put("properties", properties)
+                .put("required", required)
+                .put("additionalProperties", false)
+
+        private fun numberSchema() = JSONObject()
+            .put("type", "number").put("minimum", 0).put("maximum", 1)
 
         private fun toolDefinition(name: String, description: String, schema: JSONObject) =
             JSONObject().put("name", name).put("description", description).put("inputSchema", schema)
@@ -175,6 +215,7 @@ class McpServerService : Service() {
                     val status = JSONObject()
                         .put("deviceId", DeviceIdentity(this@McpServerService).deviceId)
                         .put("accessibilityEnabled", PermissionStatus.accessibilityEnabled(this@McpServerService))
+                        .put("accessibilityConnected", AccessibilityController.isConnected())
                         .put("overlayGranted", PermissionStatus.overlayGranted(this@McpServerService))
                         .put("overlayRunning", FloatingControlService.isRunning)
                         .put("mcpTransport", "local-loopback")
@@ -206,6 +247,67 @@ class McpServerService : Service() {
                         toolResult(id, "Pointer overlay updated")
                     }
                 }
+                "omnicontrol_launch_app" -> {
+                    val packageName = args.optString("packageName")
+                    if (!packageName.matches(Regex("[A-Za-z0-9_.]+"))) {
+                        toolError(id, "Invalid Android package name")
+                    } else {
+                        val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
+                        if (launchIntent == null) {
+                            toolError(id, "App is not installed or has no launch activity")
+                        } else {
+                            runCatching {
+                                launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                startActivity(launchIntent)
+                            }.fold(
+                                onSuccess = { toolResult(id, "App launch requested: $packageName") },
+                                onFailure = { toolError(id, "Android blocked app launch: ${it.message ?: "unknown error"}") }
+                            )
+                        }
+                    }
+                }
+                "omnicontrol_tap" -> {
+                    val sensitive = args.optBoolean("sensitive", false)
+                    if (sensitive && !args.optBoolean("userConfirmed", false)) {
+                        toolError(id, "This action is marked sensitive. Ask the user and retry only after confirmation.")
+                    } else if (!AccessibilityController.isConnected()) {
+                        toolError(id, "Enable OmniControl Accessibility in Android settings first")
+                    } else {
+                        val x = args.optDouble("x", 0.5).coerceIn(0.0, 1.0)
+                        val y = args.optDouble("y", 0.5).coerceIn(0.0, 1.0)
+                        if (FloatingControlService.isRunning) {
+                            OverlayCommandBus.publishPointer(this@McpServerService, x, y, true, true)
+                        }
+                        val metrics = resources.displayMetrics
+                        val success = AccessibilityController.tap(x, y, metrics.widthPixels, metrics.heightPixels)
+                        if (FloatingControlService.isRunning) {
+                            OverlayCommandBus.publishPointer(this@McpServerService, x, y, false, true)
+                        }
+                        if (success) toolResult(id, "Tap dispatched")
+                        else toolError(id, "Android did not complete the tap gesture")
+                    }
+                }
+                "omnicontrol_type_text" -> {
+                    val sensitive = args.optBoolean("sensitive", false)
+                    if (sensitive && !args.optBoolean("userConfirmed", false)) {
+                        toolError(id, "This text action is marked sensitive. Ask the user and retry only after confirmation.")
+                    } else if (!AccessibilityController.isConnected()) {
+                        toolError(id, "Enable OmniControl Accessibility in Android settings first")
+                    } else {
+                        val text = args.optString("text").take(2000)
+                        if (AccessibilityController.setFocusedText(text)) toolResult(id, "Text entered in focused field")
+                        else toolError(id, "No editable non-password field is focused")
+                    }
+                }
+                "omnicontrol_go_back" -> {
+                    if (!AccessibilityController.isConnected()) {
+                        toolError(id, "Enable OmniControl Accessibility in Android settings first")
+                    } else if (AccessibilityController.goBack()) {
+                        toolResult(id, "Back action completed")
+                    } else {
+                        toolError(id, "Android did not perform the Back action")
+                    }
+                }
                 else -> errorJson(id, -32602, "Unknown tool")
             }
         }
@@ -229,6 +331,5 @@ class McpServerService : Service() {
 
         private fun json(status: Response.IStatus, value: JSONObject): Response =
             newFixedLengthResponse(status, "application/json; charset=utf-8", value.toString())
-
     }
 }
