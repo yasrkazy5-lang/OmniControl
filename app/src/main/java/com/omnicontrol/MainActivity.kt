@@ -1,10 +1,12 @@
 package com.omnicontrol
 
+import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.widget.Toast
@@ -53,12 +55,19 @@ class MainActivity : ComponentActivity() {
     private val accessibilityState = mutableStateOf("Checking")
     private val overlayState = mutableStateOf("Checking")
     private val controlEnabledState = mutableStateOf(true)
+    private val relayState = mutableStateOf("Connecting")
+    private val relayReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            relayState.value = if (intent?.getBooleanExtra("connected", false) == true) "Connected" else "Disconnected / retrying"
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         identity = DeviceIdentity(this)
         refreshPermissionStates()
         controlEnabledState.value = ControlSafetyState.isEnabled(this)
+        relayState.value = if (McpRelayService.isConnected) "Connected" else "Connecting"
         val keyReady = identity.ensureSigningKey()
         startForegroundService(Intent(this, McpServerService::class.java))
         startForegroundService(Intent(this, McpRelayService::class.java))
@@ -77,7 +86,7 @@ class MainActivity : ComponentActivity() {
                     deviceId = identity.deviceId,
                     keyStatus = if (keyReady) "Secure key ready" else "Keystore unavailable",
                     mcpStatus = if (McpServerService.isRunning) "Running (local bridge)" else "Failed to start",
-                    relayStatus = if (McpRelayService.isConnected) "Connected" else "Connecting",
+                    relayStatus = relayState.value,
                     mcpUrl = remoteMcpUrl,
                     accessibility = accessibilityState.value,
                     overlay = overlayState.value,
@@ -117,11 +126,29 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        val filter = android.content.IntentFilter(McpRelayService.ACTION_CONNECTION_STATE)
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(relayReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("DEPRECATION")
+            registerReceiver(relayReceiver, filter)
+        }
+        relayState.value = if (McpRelayService.isConnected) "Connected" else "Connecting"
+    }
+
+    override fun onStop() {
+        runCatching { unregisterReceiver(relayReceiver) }
+        super.onStop()
+    }
+
     override fun onResume() {
         super.onResume()
         if (::identity.isInitialized) {
             refreshPermissionStates()
             controlEnabledState.value = ControlSafetyState.isEnabled(this)
+            relayState.value = if (McpRelayService.isConnected) "Connected" else "Connecting"
             if (PermissionStatus.overlayGranted(this) && !FloatingControlService.isRunning) {
                 startForegroundService(Intent(this, FloatingControlService::class.java))
             }
