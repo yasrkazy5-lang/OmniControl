@@ -79,6 +79,24 @@ async function approve(relay, requestId, pairingToken) {
   }));
 }
 
+test("pairing token can be generated before the relay WebSocket connects and expires after five minutes", async () => {
+  const { relay, storage } = createRelay();
+  const response = await relay.createPairingCode(new Request("https://device/pairing-code", {
+    method: "POST",
+    headers: { authorization: "Bearer " + DEVICE_CREDENTIAL },
+    body: "{}"
+  }));
+  assert.equal(response.status, 200);
+  const payload = await response.json();
+  assert.match(payload.pairing_token, /^[A-Za-z0-9_-]{43}$/);
+  assert.equal(payload.expires_in, 300);
+  const stored = await storage.get("pairingCode");
+  assert.equal(stored.hash, await hash(payload.pairing_token));
+  assert.ok(stored.expiresAt > Date.now());
+  assert.ok(stored.expiresAt <= Date.now() + 5 * 60 * 1000);
+  assert.equal(await storage.get("deviceCredentialHash"), await hash(DEVICE_CREDENTIAL));
+});
+
 test("OAuth 2.1 PKCE authorization, pairing approval and token exchange", async () => {
   const { relay, storage } = createRelay();
   await storage.put("deviceCredentialHash", await hash(DEVICE_CREDENTIAL));
