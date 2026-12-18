@@ -3,6 +3,7 @@ package com.omnicontrol.accessibility
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.graphics.Path
+import android.graphics.Rect
 import android.os.Bundle
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -42,6 +43,28 @@ class OmniAccessibilityService : AccessibilityService() {
             null
         )
         if (!accepted) callback(false)
+    }
+
+    internal fun isSensitiveTarget(x: Float, y: Float): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val bounds = Rect()
+        fun inspect(node: AccessibilityNodeInfo?): Boolean {
+            if (node == null) return false
+            node.getBoundsInScreen(bounds)
+            val label = "${node.text ?: ""} ${node.contentDescription ?: ""}".lowercase()
+            val sensitiveWords = listOf(
+                "send", "delete", "remove", "publish", "post", "buy", "purchase", "pay", "confirm",
+                "إرسال", "ارسال", "حذف", "نشر", "شراء", "دفع", "تأكيد", "تاكيد"
+            )
+            if (node.isClickable && bounds.contains(x.toInt(), y.toInt()) && sensitiveWords.any(label::contains)) {
+                return true
+            }
+            for (index in 0 until node.childCount) {
+                if (inspect(node.getChild(index))) return true
+            }
+            return false
+        }
+        return inspect(root)
     }
 
     internal fun setFocusedText(text: String): Boolean {
