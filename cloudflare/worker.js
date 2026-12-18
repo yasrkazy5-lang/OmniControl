@@ -1,159 +1,195 @@
-const JSON_HEADERS = { "content-type": "application/json; charset=utf-8" };
+const JSON_HEADERS = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" };
 const MAX_BODY_BYTES = 1024 * 1024;
 const REQUEST_TIMEOUT_MS = 30000;
+const encoder = new TextEncoder();
 
-function json(body, status = 200) {
-  return new Response(JSON.stringify(body), { status, headers: JSON_HEADERS });
+function json(body, status = 200, headers = {}) {
+  return new Response(JSON.stringify(body), { status, headers: { ...JSON_HEADERS, ...headers } });
 }
-
 function bearer(request) {
   const value = request.headers.get("authorization") || "";
   return value.startsWith("Bearer ") ? value.slice(7) : "";
 }
-
 async function sha256(value) {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
-  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  const digest = await crypto.subtle.digest("SHA-256", encoder.encode(value));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+function randomToken(bytes = 32) {
+  const data = crypto.getRandomValues(new Uint8Array(bytes));
+  return btoa(String.fromCharCode(...data)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+function html(body) {
+  return new Response(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>OmniControl authorization</title><style>
+  *{box-sizing:border-box}body{margin:0;background:#070b08;color:#e8f1ea;font:15px system-ui;min-height:100vh;display:grid;place-items:center;padding:22px}
+  main{width:min(100%,440px);background:#101a13;border:1px solid #203629;border-radius:22px;padding:26px}h1{color:#28e879;font-size:22px;margin:0 0 8px}p{color:#a7b8ac;line-height:1.55}label{display:block;margin:22px 0 8px}input{width:100%;padding:15px;border-radius:12px;border:1px solid #395443;background:#07100a;color:white;font-size:19px;letter-spacing:3px}button{width:100%;padding:14px;border:0;border-radius:12px;background:#28e879;color:#041008;font-weight:800;margin-top:16px;font-size:15px}.deny{background:#27352c;color:white}.hint{font-size:12px;color:#91a398}
+  </style><main><h1>OMNICONTROL</h1><b>Authorize device access</b>${body}</main></html>`, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff", "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'" } });
 }
 
 export class DeviceRelay {
   constructor(state, env) {
-    this.state = state;
-    this.env = env;
-    this.socket = null;
-    this.pending = new Map();
+    this.state = state; this.env = env; this.socket = null; this.pending = new Map();
   }
 
   async fetch(request) {
     const url = new URL(request.url);
-
-    if (url.pathname.endsWith("/connect")) {
-      if ((request.headers.get("Upgrade") || "").toLowerCase() !== "websocket") {
-        return json({ error: "WebSocket upgrade required" }, 426);
-      }
-      const token = bearer(request);
-      const linkKey = request.headers.get("x-omnicontrol-link-key") || "";
-      if (token.length < 32 || !/^[a-f0-9]{64}$/i.test(linkKey)) return json({ error: "Unauthorized" }, 401);
-
-      const tokenHash = await sha256(token);
-      const storedHash = await this.state.storage.get("tokenHash");
-      if (storedHash && storedHash !== tokenHash) {
-        return json({ error: "Device credential mismatch" }, 403);
-      }
-      if (!storedHash) await this.state.storage.put("tokenHash", tokenHash);
-
-      // The Android app proves device ownership with its independent bearer token.
-      // Accept its current link-key hash so a locally rotated URL immediately revokes
-      // the previous URL without allowing unauthenticated clients to replace it.
-      const linkKeyHash = await sha256(linkKey);
-      await this.state.storage.put("linkKeyHash", linkKeyHash);
-
-      const pair = new WebSocketPair();
-      const client = pair[0];
-      const server = pair[1];
-      for (const existing of this.state.getWebSockets()) {
-        try { existing.close(4001, "Replaced by a new device session"); } catch {}
-      }
-      this.state.acceptWebSocket(server);
-      this.socket = server;
-      return new Response(null, { status: 101, webSocket: client });
-    }
-
-    if (url.pathname.startsWith("/mcp/") && request.method === "POST") {
-      const linkKey = url.pathname.split("/")[3] || "";
-      if (!/^[a-f0-9]{64}$/i.test(linkKey)) return json({ error: "Unauthorized" }, 401);
-      const linkKeyHash = await sha256(linkKey);
-      const storedLinkKeyHash = await this.state.storage.get("linkKeyHash");
-      if (!storedLinkKeyHash || storedLinkKeyHash !== linkKeyHash) return json({ error: "Unauthorized" }, 401);
-
-      const activeSocket = this.state.getWebSockets().find((socket) => socket.readyState === WebSocket.OPEN);
-      if (!activeSocket) return json({ error: "Android device is offline" }, 503);
-      this.socket = activeSocket;
-
-      const body = await request.text();
-      if (new TextEncoder().encode(body).byteLength > MAX_BODY_BYTES) {
-        return json({ error: "Request body too large" }, 413);
-      }
-
-      const requestId = crypto.randomUUID();
-      return await new Promise((resolve) => {
-        const timeout = setTimeout(() => {
-          this.pending.delete(requestId);
-          resolve(json({ error: "Android device request timed out" }, 504));
-        }, REQUEST_TIMEOUT_MS);
-
-        this.pending.set(requestId, { resolve, timeout });
-        try {
-          this.socket.send(JSON.stringify({ type: "request", id: requestId, body }));
-        } catch {
-          clearTimeout(timeout);
-          this.pending.delete(requestId);
-          resolve(json({ error: "Device relay connection failed" }, 503));
-        }
-      });
-    }
-
+    const path = url.pathname;
+    if (path === "/connect") return this.connectDevice(request);
+    if (path === "/pairing-code" && request.method === "POST") return this.createPairingCode(request);
+    if (path === "/oauth/register" && request.method === "POST") return this.registerClient(request);
+    if (path === "/oauth/authorize" && request.method === "GET") return this.authorize(request);
+    if (path === "/oauth/consent" && request.method === "GET") return this.consentPage(request);
+    if (path === "/oauth/consent" && request.method === "POST") return this.approve(request);
+    if (path === "/oauth/token" && request.method === "POST") return this.exchangeToken(request);
+    if (path === "/mcp" && request.method === "POST") return this.handleMcp(request);
     return json({ error: "Not found" }, 404);
   }
 
+  async connectDevice(request) {
+    if ((request.headers.get("Upgrade") || "").toLowerCase() !== "websocket") return json({ error: "WebSocket upgrade required" }, 426);
+    const token = bearer(request);
+    if (token.length < 32) return json({ error: "Unauthorized" }, 401);
+    const tokenHash = await sha256(token);
+    const storedHash = await this.state.storage.get("deviceCredentialHash");
+    if (storedHash && storedHash !== tokenHash) return json({ error: "Device credential mismatch" }, 403);
+    if (!storedHash) await this.state.storage.put("deviceCredentialHash", tokenHash);
+    const pair = new WebSocketPair(), client = pair[0], server = pair[1];
+    for (const existing of this.state.getWebSockets()) { try { existing.close(4001, "Replaced device session"); } catch {} }
+    this.state.acceptWebSocket(server); this.socket = server;
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  async createPairingCode(request) {
+    const token = bearer(request);
+    const storedHash = await this.state.storage.get("deviceCredentialHash");
+    if (!storedHash || !token || await sha256(token) !== storedHash) return json({ error: "Unauthorized" }, 401);
+    const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1000000).padStart(6, "0");
+    await this.state.storage.put("pairingCode", { hash: await sha256(code), expiresAt: Date.now() + 5 * 60 * 1000 });
+    return json({ pairing_code: code, expires_in: 300 });
+  }
+
+  async registerClient(request) {
+    let body; try { body = await request.json(); } catch { return json({ error: "Invalid JSON" }, 400); }
+    if (body.token_endpoint_auth_method !== "none") return json({ error: "Only public PKCE clients are supported" }, 400);
+    const redirects = Array.isArray(body.redirect_uris) ? body.redirect_uris : [];
+    if (!redirects.length || redirects.length > 10 || redirects.some((u) => typeof u !== "string" || !/^https?:\/\//.test(u))) return json({ error: "Invalid redirect_uris" }, 400);
+    const clientId = randomToken(24);
+    await this.state.storage.put("client:" + clientId, { redirectUris: redirects, name: String(body.client_name || "MCP client").slice(0, 80), createdAt: Date.now() });
+    return json({ client_id: clientId, client_id_issued_at: Math.floor(Date.now()/1000), redirect_uris: redirects, token_endpoint_auth_method: "none", grant_types: ["authorization_code"], response_types: ["code"], application_type: "web" }, 201);
+  }
+
+  async authorize(request) {
+    const u = new URL(request.url), clientId = u.searchParams.get("client_id") || "";
+    const client = await this.state.storage.get("client:" + clientId);
+    const redirectUri = u.searchParams.get("redirect_uri") || "";
+    const challenge = u.searchParams.get("code_challenge") || "";
+    const state = u.searchParams.get("state") || "";
+    if (u.searchParams.get("response_type") !== "code" || !client || !client.redirectUris.includes(redirectUri) ||
+        u.searchParams.get("code_challenge_method") !== "S256" || !/^[A-Za-z0-9_-]{43,128}$/.test(challenge) ||
+        !state || state.length > 512) return json({ error: "invalid_request" }, 400);
+    const requestId = randomToken(24);
+    await this.state.storage.put("auth:" + requestId, { clientId, redirectUri, challenge, state, scope: "mcp", createdAt: Date.now(), expiresAt: Date.now()+5*60*1000 });
+    return Response.redirect(new URL("/oauth/consent?request_id=" + encodeURIComponent(requestId), u.origin), 303);
+  }
+
+  async consentPage(request) {
+    const id = new URL(request.url).searchParams.get("request_id") || "";
+    const pending = await this.state.storage.get("auth:" + id);
+    if (!pending || pending.expiresAt < Date.now()) return html("<p>This authorization request expired. Return to your MCP client and try again.</p>");
+    const client = await this.state.storage.get("client:" + pending.clientId);
+    return html(`<p><strong>${escapeHtml(client?.name || "MCP client")}</strong> wants to connect to this OmniControl device and use its MCP tools.</p>
+      <p>Enter the one-time pairing code shown inside the OmniControl Android app. The code expires after five minutes.</p>
+      <form method="post" action="/oauth/consent"><input type="hidden" name="request_id" value="${escapeHtml(id)}"><label for="code">Device pairing code</label><input id="code" name="pairing_code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required autocomplete="one-time-code"><button name="decision" value="approve">Approve &amp; Connect</button><button class="deny" name="decision" value="deny">Deny</button></form><p class="hint">Only approve if you started this connection from your own MCP client.</p>`);
+  }
+
+  async approve(request) {
+    const form = await request.formData(), id = String(form.get("request_id") || "");
+    const pending = await this.state.storage.get("auth:" + id);
+    if (!pending || pending.expiresAt < Date.now()) return html("<p>Authorization request expired. Start again from your MCP client.</p>");
+    if (form.get("decision") !== "approve") {
+      await this.state.storage.delete("auth:" + id);
+      return html("<p>Connection denied. You can close this page.</p>");
+    }
+    const supplied = String(form.get("pairing_code") || "");
+    const pairing = await this.state.storage.get("pairingCode");
+    if (!/^[0-9]{6}$/.test(supplied) || !pairing || pairing.expiresAt < Date.now() || await sha256(supplied) !== pairing.hash) {
+      return html("<p>Invalid or expired pairing code. Generate a new code in OmniControl and try again.</p>");
+    }
+    await this.state.storage.delete("pairingCode");
+    const code = randomToken(32);
+    await this.state.storage.put("code:" + await sha256(code), { ...pending, expiresAt: Date.now()+60*1000 });
+    await this.state.storage.delete("auth:" + id);
+    const target = new URL(pending.redirectUri);
+    target.searchParams.set("code", code); target.searchParams.set("state", pending.state);
+    return Response.redirect(target.toString(), 303);
+  }
+
+  async exchangeToken(request) {
+    const form = await request.formData();
+    if (form.get("grant_type") !== "authorization_code") return json({ error: "unsupported_grant_type" }, 400);
+    const code = String(form.get("code") || ""), clientId = String(form.get("client_id") || "");
+    const verifier = String(form.get("code_verifier") || ""), redirectUri = String(form.get("redirect_uri") || "");
+    if (!code || !clientId || !/^[A-Za-z0-9._~-]{43,128}$/.test(verifier)) return json({ error: "invalid_request" }, 400);
+    const key = "code:" + await sha256(code), record = await this.state.storage.get(key);
+    if (!record || record.expiresAt < Date.now() || record.clientId !== clientId || record.redirectUri !== redirectUri) return json({ error: "invalid_grant" }, 400);
+    const digest = await crypto.subtle.digest("SHA-256", encoder.encode(verifier));
+    const challenge = btoa(String.fromCharCode(...new Uint8Array(digest))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+    if (challenge !== record.challenge) return json({ error: "invalid_grant" }, 400);
+    await this.state.storage.delete(key);
+    const accessToken = randomToken(32), tokenHash = await sha256(accessToken);
+    await this.state.storage.put("oauth-token:" + tokenHash, { clientId, scope: record.scope, createdAt: Date.now(), expiresAt: Date.now()+60*60*1000 });
+    return json({ access_token: accessToken, token_type: "Bearer", expires_in: 3600, scope: record.scope });
+  }
+
+  async handleMcp(request) {
+    const token = bearer(request);
+    if (!token) return json({ error: "invalid_token" }, 401, { "www-authenticate": 'Bearer realm="OmniControl", error="invalid_token"' });
+    const hash = await sha256(token), record = await this.state.storage.get("oauth-token:" + hash);
+    if (!record || record.expiresAt < Date.now()) return json({ error: "invalid_token" }, 401);
+    const activeSocket = this.state.getWebSockets().find((s) => s.readyState === WebSocket.OPEN);
+    if (!activeSocket) return json({ error: "Android device is offline" }, 503);
+    const body = await request.text();
+    if (encoder.encode(body).byteLength > MAX_BODY_BYTES) return json({ error: "Request body too large" }, 413);
+    const requestId = crypto.randomUUID();
+    return await new Promise((resolve) => {
+      const timeout = setTimeout(() => { this.pending.delete(requestId); resolve(json({ error: "Android device request timed out" }, 504)); }, REQUEST_TIMEOUT_MS);
+      this.pending.set(requestId, { resolve, timeout });
+      try { activeSocket.send(JSON.stringify({ type: "request", id: requestId, body })); }
+      catch { clearTimeout(timeout); this.pending.delete(requestId); resolve(json({ error: "Device relay connection failed" }, 503)); }
+    });
+  }
+
   webSocketMessage(_socket, message) {
-    let packet;
-    try {
-      packet = JSON.parse(typeof message === "string" ? message : new TextDecoder().decode(message));
-    } catch {
-      return;
-    }
+    let packet; try { packet = JSON.parse(typeof message === "string" ? message : new TextDecoder().decode(message)); } catch { return; }
     if (packet?.type !== "response" || typeof packet.id !== "string") return;
-    const pending = this.pending.get(packet.id);
-    if (!pending) return;
-    clearTimeout(pending.timeout);
-    this.pending.delete(packet.id);
-    const status = Number.isInteger(packet.status) ? packet.status : 200;
-    pending.resolve(new Response(packet.body || "", {
-      status,
-      headers: JSON_HEADERS
-    }));
+    const pending = this.pending.get(packet.id); if (!pending) return;
+    clearTimeout(pending.timeout); this.pending.delete(packet.id);
+    pending.resolve(new Response(packet.body || "", { status: Number.isInteger(packet.status) ? packet.status : 200, headers: JSON_HEADERS }));
   }
-
-  webSocketClose(socket, code, reason) {
-    if (this.socket === socket) {
-      this.socket = null;
-      this.rejectPending(503, reason || ("Device WebSocket closed (" + code + ")"));
-    }
-  }
-
-  webSocketError(socket) {
-    if (this.socket === socket) {
-      this.socket = null;
-      this.rejectPending(503, "Device WebSocket error");
-    }
-  }
-
-  rejectPending(status, message) {
-    for (const [id, item] of this.pending.entries()) {
-      clearTimeout(item.timeout);
-      item.resolve(json({ error: message }, status));
-      this.pending.delete(id);
-    }
-  }
+  webSocketClose(socket, code, reason) { if (this.socket === socket) { this.socket = null; this.rejectPending(503, reason || "Device disconnected (" + code + ")"); } }
+  webSocketError(socket) { if (this.socket === socket) { this.socket = null; this.rejectPending(503, "Device WebSocket error"); } }
+  rejectPending(status, message) { for (const [id, item] of this.pending) { clearTimeout(item.timeout); item.resolve(json({ error: message }, status)); this.pending.delete(id); } }
 }
+function escapeHtml(value) { return String(value).replace(/[&<>"']/g, (c) => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" })[c]); }
 
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
-    if (url.pathname === "/health") {
-      return json({ status: "ok", service: "OmniControl Relay" });
-    }
-
-    const connectMatch = url.pathname.match(/^\/device\/(OC-[A-F0-9]{32})\/connect$/i);
-    const mcpMatch = url.pathname.match(/^\/mcp\/(OC-[A-F0-9]{32})\/([A-F0-9]{64})$/i);
-    const deviceId = connectMatch?.[1] || mcpMatch?.[1];
-    if (!deviceId) return json({ error: "Invalid device route" }, 404);
-
-    if (connectMatch && request.method !== "GET") return json({ error: "Method not allowed" }, 405);
-    if (mcpMatch && request.method !== "POST") return json({ error: "Method not allowed" }, 405);
-
-    const id = env.DEVICE_RELAY.idFromName(deviceId.toUpperCase());
-    return env.DEVICE_RELAY.get(id).fetch(request);
+    if (url.pathname === "/health") return json({ status: "ok", service: "OmniControl Relay" });
+    const resourceMeta = url.pathname.match(/^\/\.well-known\/oauth-protected-resource\/mcp\/(OC-[A-F0-9]{32})$/i);
+    const serverMeta = url.pathname.match(/^\/\.well-known\/oauth-authorization-server\/(OC-[A-F0-9]{32})$/i);
+    const oauth = url.pathname.match(/^\/oauth\/(OC-[A-F0-9]{32})\/(register|authorize|consent|token)$/i);
+    const pairing = url.pathname.match(/^\/device\/(OC-[A-F0-9]{32})\/pairing-code$/i);
+    const connect = url.pathname.match(/^\/device\/(OC-[A-F0-9]{32})\/connect$/i);
+    const mcp = url.pathname.match(/^\/mcp\/(OC-[A-F0-9]{32})$/i);
+    const deviceId = resourceMeta?.[1] || serverMeta?.[1] || oauth?.[1] || pairing?.[1] || connect?.[1] || mcp?.[1];
+    if (!deviceId) return json({ error: "Not found" }, 404);
+    const origin = url.origin, id = env.DEVICE_RELAY.idFromName(deviceId.toUpperCase()), stub = env.DEVICE_RELAY.get(id);
+    if (resourceMeta) return json({ resource: origin + "/mcp/" + deviceId, authorization_servers: [origin + "/oauth/" + deviceId], bearer_methods_supported: ["header"], scopes_supported: ["mcp"] });
+    if (serverMeta) return json({ issuer: origin + "/oauth/" + deviceId, authorization_endpoint: origin + "/oauth/" + deviceId + "/authorize", token_endpoint: origin + "/oauth/" + deviceId + "/token", registration_endpoint: origin + "/oauth/" + deviceId + "/register", response_types_supported: ["code"], grant_types_supported: ["authorization_code"], code_challenge_methods_supported: ["S256"], token_endpoint_auth_methods_supported: ["none"], scopes_supported: ["mcp"] });
+    if (oauth) return stub.fetch(new Request("https://device" + ({register:"/oauth/register",authorize:"/oauth/authorize",consent:"/oauth/consent",token:"/oauth/token"}[oauth[2]], request)));
+    if (pairing) return stub.fetch(new Request("https://device/pairing-code", request));
+    if (connect) return stub.fetch(new Request("https://device/connect", request));
+    if (mcp) return stub.fetch(new Request("https://device/mcp", request));
+    return json({ error: "Not found" }, 404);
   }
 };
