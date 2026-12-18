@@ -64,7 +64,7 @@ export class DeviceRelay {
     const token = bearer(request), storedHash = await this.state.storage.get("deviceCredentialHash");
     if (!storedHash || !token || await sha256(token) !== storedHash) return json({ error: "Unauthorized" }, 401);
     const accessToken = randomToken(32), tokenHash = await sha256(accessToken);
-    await this.state.storage.put("oauth-token:" + tokenHash, { clientId: "manual-device-owner", scope: "mcp", manual: true, createdAt: Date.now(), expiresAt: Date.now()+365*24*60*60*1000 });
+    await this.state.storage.put("oauth-token:" + tokenHash, { clientId: "manual-device-owner", scope: "mcp", aud: "mcp", manual: true, createdAt: Date.now(), expiresAt: Date.now()+365*24*60*60*1000 });
     return json({ access_token: accessToken, token_type: "Bearer", expires_in: 31536000, scope: "mcp" });
   }
 
@@ -98,15 +98,17 @@ export class DeviceRelay {
   async authorize(request) {
     const u = new URL(request.url), clientId = u.searchParams.get("client_id") || "";
     const client = await this.state.storage.get("client:" + clientId);
+    const deviceId = request.headers.get("x-omnicontrol-device-id") || "";
+    const expectedResource = u.origin + "/mcp/" + deviceId;
+    const resource = u.searchParams.get("resource") || expectedResource;
     const redirectUri = u.searchParams.get("redirect_uri") || "";
     const challenge = u.searchParams.get("code_challenge") || "";
     const state = u.searchParams.get("state") || "";
-    if (u.searchParams.get("response_type") !== "code" || !client || !client.redirectUris.includes(redirectUri) ||
+    if (!deviceId || resource !== expectedResource || (u.searchParams.get("scope") && !u.searchParams.get("scope").split(/\\s+/).includes("mcp")) || u.searchParams.get("response_type") !== "code" || !client || !client.redirectUris.includes(redirectUri) ||
         u.searchParams.get("code_challenge_method") !== "S256" || !/^[A-Za-z0-9_-]{43,128}$/.test(challenge) ||
         !state || state.length > 512) return json({ error: "invalid_request" }, 400);
     const requestId = randomToken(24);
-    const deviceId = request.headers.get("x-omnicontrol-device-id") || "";
-    await this.state.storage.put("auth:" + requestId, { deviceId, clientId, redirectUri, challenge, state, scope: "mcp", createdAt: Date.now(), expiresAt: Date.now()+5*60*1000 });
+    await this.state.storage.put("auth:" + requestId, { deviceId, resource, clientId, redirectUri, challenge, state, scope: "mcp", createdAt: Date.now(), expiresAt: Date.now()+5*60*1000 });
     return Response.redirect(new URL("/oauth/" + encodeURIComponent(deviceId) + "/consent?request_id=" + encodeURIComponent(requestId), u.origin), 303);
   }
 
@@ -158,7 +160,7 @@ export class DeviceRelay {
     if (challenge !== record.challenge) return json({ error: "invalid_grant" }, 400);
     await this.state.storage.delete(key);
     const accessToken = randomToken(32), tokenHash = await sha256(accessToken);
-    await this.state.storage.put("oauth-token:" + tokenHash, { clientId, scope: record.scope, createdAt: Date.now(), expiresAt: Date.now()+60*60*1000 });
+    await this.state.storage.put("oauth-token:" + tokenHash, { clientId, scope: record.scope, aud: record.resource, createdAt: Date.now(), expiresAt: Date.now()+60*60*1000 });
     return json({ access_token: accessToken, token_type: "Bearer", expires_in: 3600, scope: record.scope });
   }
 
@@ -166,7 +168,8 @@ export class DeviceRelay {
     const token = bearer(request);
     if (!token) { const deviceId = request.headers.get("x-omnicontrol-device-id") || ""; return json({ error: "invalid_token" }, 401, { "www-authenticate": `Bearer resource_metadata="${new URL(request.url).origin}/.well-known/oauth-protected-resource/mcp/${deviceId}"` }); }
     const hash = await sha256(token), record = await this.state.storage.get("oauth-token:" + hash);
-    if (!record || record.expiresAt < Date.now()) return json({ error: "invalid_token" }, 401);
+    const deviceId = request.headers.get("x-omnicontrol-device-id") || "";
+    if (!record || record.expiresAt < Date.now() || (record.aud && record.aud !== "mcp" && record.aud !== new URL(request.url).origin + "/mcp/" + deviceId)) return json({ error: "invalid_token" }, 401);
     const activeSocket = this.state.getWebSockets().find((s) => s.readyState === WebSocket.OPEN);
     if (!activeSocket) return json({ error: "Android device is offline" }, 503);
     const body = await request.text();
@@ -209,7 +212,7 @@ export default {
     if (resourceMeta) return json({ resource: origin + "/mcp/" + deviceId, authorization_servers: [origin + "/oauth/" + deviceId], bearer_methods_supported: ["header"], scopes_supported: ["mcp"] });
     if (serverMeta) return json({ issuer: origin + "/oauth/" + deviceId, authorization_endpoint: origin + "/oauth/" + deviceId + "/authorize", token_endpoint: origin + "/oauth/" + deviceId + "/token", registration_endpoint: origin + "/oauth/" + deviceId + "/register", response_types_supported: ["code"], grant_types_supported: ["authorization_code"], code_challenge_methods_supported: ["S256"], token_endpoint_auth_methods_supported: ["none"], scopes_supported: ["mcp"] });
     if (oauth) { const forwarded = new Request("https://device" + ({register:"/oauth/register",authorize:"/oauth/authorize",consent:"/oauth/consent",token:"/oauth/token"}[oauth[2]], request); forwarded.headers.set("x-omnicontrol-device-id", deviceId); return stub.fetch(forwarded); }
-    if (pairing) return stub.fetch(new Request("https://device/" + pairing[2], request));
+    if (pairing) { const forwarded = new Request("https://device/" + pairing[2], request); forwarded.headers.set("x-omnicontrol-device-id", deviceId); return stub.fetch(forwarded); }
     if (connect) return stub.fetch(new Request("https://device/connect", request));
     if (mcp) { const forwarded = new Request("https://device/mcp", request); forwarded.headers.set("x-omnicontrol-device-id", deviceId); return stub.fetch(forwarded); }
     return json({ error: "Not found" }, 404);
