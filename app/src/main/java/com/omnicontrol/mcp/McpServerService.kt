@@ -3,6 +3,10 @@ package com.omnicontrol.mcp
 import android.app.Service
 import android.content.Intent
 import android.os.IBinder
+import com.omnicontrol.overlay.FloatingControlService
+import com.omnicontrol.overlay.OverlayCommandBus
+import com.omnicontrol.security.DeviceIdentity
+import com.omnicontrol.security.PermissionStatus
 import com.omnicontrol.showOngoingControlNotification
 import fi.iki.elonen.NanoHTTPD
 import org.json.JSONArray
@@ -58,7 +62,7 @@ class McpServerService : Service() {
             private set
     }
 
-    private class LocalMcpServer(private val token: String) :
+    private inner class LocalMcpServer(private val token: String) :
         NanoHTTPD("127.0.0.1", PORT) {
 
         override fun serve(session: IHTTPSession): Response {
@@ -69,10 +73,15 @@ class McpServerService : Service() {
                     .put("transport", "local-loopback"))
             }
 
-            if (session.uri != "/mcp" || session.method != Method.POST) {
+            if (session.uri == "/mcp" && session.method != Method.POST) {
+                return json(
+                    Response.Status.METHOD_NOT_ALLOWED,
+                    errorJson(null, -32600, "Only POST is supported on this stateless MCP endpoint")
+                )
+            }
+            if (session.uri != "/mcp") {
                 return json(Response.Status.NOT_FOUND, errorJson(null, -32600, "Not found"))
             }
-
             if (session.headers["authorization"] != "Bearer $token") {
                 return json(Response.Status.UNAUTHORIZED, errorJson(null, -32001, "Unauthorized"))
             }
@@ -84,13 +93,14 @@ class McpServerService : Service() {
             }.getOrElse {
                 return json(Response.Status.BAD_REQUEST, errorJson(null, -32700, "Invalid request body"))
             }
-
             val request = runCatching { JSONObject(body) }.getOrElse {
                 return json(Response.Status.BAD_REQUEST, errorJson(null, -32700, "Parse error"))
             }
+
             val id = request.opt("id")
             val method = request.optString("method")
-            val params = request.optJSONObject("params") ?: JSONObject()\n            val requestedProtocolVersion = params.optString("protocolVersion", "2024-11-05")
+            val params = request.optJSONObject("params") ?: JSONObject()
+            val requestedProtocolVersion = params.optString("protocolVersion", "2024-11-05")
 
             val response = when (method) {
                 "initialize" -> JSONObject()
@@ -106,28 +116,8 @@ class McpServerService : Service() {
                     Response.Status.ACCEPTED, "application/json", ""
                 )
                 "ping" -> result(id, JSONObject())
-                "tools/list" -> result(id, JSONObject().put("tools", JSONArray()
-                    .put(JSONObject()
-                        .put("name", "omnicontrol_device_status")
-                        .put("description", "Returns this Android device identity and permission status. It does not control the device.")
-                        .put("inputSchema", JSONObject()
-                            .put("type", "object")
-                            .put("properties", JSONObject())
-                            .put("additionalProperties", false)))))
-                "tools/call" -> {
-                    if (params.optString("name") != "omnicontrol_device_status") {
-                        errorJson(id, -32602, "Unknown tool")
-                    } else {
-                        val status = JSONObject()
-                            .put("deviceId", com.omnicontrol.security.DeviceIdentity(this@McpServerService).deviceId)
-                            .put("accessibilityEnabled", com.omnicontrol.security.PermissionStatus.accessibilityEnabled(this@McpServerService))
-                            .put("overlayGranted", com.omnicontrol.security.PermissionStatus.overlayGranted(this@McpServerService))
-                            .put("mcpTransport", "local-loopback")
-                        result(id, JSONObject().put("content", JSONArray()
-                            .put(JSONObject().put("type", "text").put("text", status.toString())))
-                            .put("isError", false))
-                    }
-                }
+                "tools/list" -> result(id, JSONObject().put("tools", buildTools()))
+                "tools/call" -> handleToolCall(id, params)
                 else -> errorJson(id, -32601, "Method not found")
             }
 
@@ -136,6 +126,98 @@ class McpServerService : Service() {
             }
             return json(Response.Status.OK, response)
         }
+
+        private fun buildTools(): JSONArray {
+            val tools = JSONArray()
+            tools.put(toolDefinition(
+                "omnicontrol_device_status",
+                "Returns this Android device identity and permission status. Read-only.",
+                JSONObject().put("type", "object").put("properties", JSONObject())
+                    .put("additionalProperties", false)
+            ))
+            tools.put(toolDefinition(
+                "omnicontrol_set_task_status",
+                "Shows a short task-progress message in the OmniControl floating bubble. It does not perform phone actions.",
+                JSONObject()
+                    .put("type", "object")
+                    .put("properties", JSONObject()
+                        .put("state", JSONObject().put("type", "string")
+                            .put("enum", JSONArray().put("THINKING").put("WORKING").put("WAITING").put("DONE").put("ERROR")))
+                        .put("message", JSONObject().put("type", "string").put("maxLength", 240)))
+                    .put("required", JSONArray().put("message"))
+                    .put("additionalProperties", false)
+            ))
+            tools.put(toolDefinition(
+                "omnicontrol_move_pointer",
+                "Moves the visible green pointer overlay. The pressed flag only animates the pointer; it does not tap the screen.",
+                JSONObject()
+                    .put("type", "object")
+                    .put("properties", JSONObject()
+                        .put("x", JSONObject().put("type", "number").put("minimum", 0).put("maximum", 1))
+                        .put("y", JSONObject().put("type", "number").put("minimum", 0).put("maximum", 1))
+                        .put("pressed", JSONObject().put("type", "boolean"))
+                        .put("visible", JSONObject().put("type", "boolean")))
+                    .put("required", JSONArray().put("x").put("y"))
+                    .put("additionalProperties", false)
+            ))
+            return tools
+        }
+
+        private fun toolDefinition(name: String, description: String, schema: JSONObject) =
+            JSONObject().put("name", name).put("description", description).put("inputSchema", schema)
+
+        private fun handleToolCall(id: Any?, params: JSONObject): JSONObject {
+            val name = params.optString("name")
+            val args = params.optJSONObject("arguments") ?: JSONObject()
+            return when (name) {
+                "omnicontrol_device_status" -> {
+                    val status = JSONObject()
+                        .put("deviceId", DeviceIdentity(this@McpServerService).deviceId)
+                        .put("accessibilityEnabled", PermissionStatus.accessibilityEnabled(this@McpServerService))
+                        .put("overlayGranted", PermissionStatus.overlayGranted(this@McpServerService))
+                        .put("overlayRunning", FloatingControlService.isRunning)
+                        .put("mcpTransport", "local-loopback")
+                    toolResult(id, status.toString())
+                }
+                "omnicontrol_set_task_status" -> {
+                    val message = args.optString("message").take(240)
+                    if (message.isBlank()) {
+                        toolError(id, "A non-empty status message is required")
+                    } else {
+                        val state = args.optString("state", "WORKING").uppercase().take(40)
+                        OverlayCommandBus.publishStatus(this@McpServerService, state, message)
+                        toolResult(id, "Floating status updated")
+                    }
+                }
+                "omnicontrol_move_pointer" -> {
+                    if (!PermissionStatus.overlayGranted(this@McpServerService) ||
+                        !FloatingControlService.isRunning
+                    ) {
+                        toolError(id, "Enable the floating AI bubble and grant display-over-other-apps permission first")
+                    } else {
+                        OverlayCommandBus.publishPointer(
+                            this@McpServerService,
+                            args.optDouble("x", 0.5),
+                            args.optDouble("y", 0.5),
+                            args.optBoolean("pressed", false),
+                            args.optBoolean("visible", true)
+                        )
+                        toolResult(id, "Pointer overlay updated")
+                    }
+                }
+                else -> errorJson(id, -32602, "Unknown tool")
+            }
+        }
+
+        private fun toolResult(id: Any?, text: String): JSONObject =
+            result(id, JSONObject()
+                .put("content", JSONArray().put(JSONObject().put("type", "text").put("text", text)))
+                .put("isError", false))
+
+        private fun toolError(id: Any?, message: String): JSONObject =
+            result(id, JSONObject()
+                .put("content", JSONArray().put(JSONObject().put("type", "text").put("text", message)))
+                .put("isError", true))
 
         private fun result(id: Any?, value: JSONObject): JSONObject =
             JSONObject().put("jsonrpc", "2.0").put("id", id).put("result", value)
