@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <application
         android:allowBackup="false"
         android:label="OmniControl"
@@ -18,5 +19,20 @@
         <service
             android:name=".mcp.McpServerService"
             android:exported="false" />
+        <service
+            android:name=".overlay.FloatingControlService"
+            android:exported="false" />
+        <service
+            android:name=".accessibility.OmniAccessibilityService"
+            android:exported="true"
+            android:label="OmniControl Accessibility"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/omni_accessibility_service" />
+        </service>
     </application>
 </manifest>
