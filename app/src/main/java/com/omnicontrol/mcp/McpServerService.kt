@@ -106,13 +106,22 @@ class McpServerService : Service() {
             val requestedProtocolVersion = params.optString("protocolVersion", "2024-11-05")
 
             val response = when (method) {
-                "initialize" -> JSONObject()
-                    .put("jsonrpc", "2.0")
-                    .put("id", id)
-                    .put("result", JSONObject()
-                        .put("protocolVersion", requestedProtocolVersion)
-                        .put("capabilities", JSONObject().put("tools", JSONObject()))
-                        .put("serverInfo", JSONObject().put("name", "OmniControl").put("version", "0.1.0")))
+                "initialize" -> {
+                    val clientName = params.optJSONObject("clientInfo")
+                        ?.optString("name")
+                        ?.takeIf { it.isNotBlank() }
+                        ?: "AI"
+                    this@McpServerService.getSharedPreferences("mcp_client", MODE_PRIVATE)
+                        .edit().putString("name", clientName.take(48)).apply()
+                    OverlayCommandBus.publishClientIdentity(this@McpServerService, clientName)
+                    JSONObject()
+                        .put("jsonrpc", "2.0")
+                        .put("id", id)
+                        .put("result", JSONObject()
+                            .put("protocolVersion", requestedProtocolVersion)
+                            .put("capabilities", JSONObject().put("tools", JSONObject()))
+                            .put("serverInfo", JSONObject().put("name", "OmniControl").put("version", "0.1.0")))
+                })
                 "notifications/initialized" -> return newFixedLengthResponse(
                     Response.Status.ACCEPTED, "application/json", ""
                 )
