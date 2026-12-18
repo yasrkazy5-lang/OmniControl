@@ -32,9 +32,16 @@ export class DeviceRelay {
         return json({ error: "WebSocket upgrade required" }, 426);
       }
       const token = bearer(request);
-      if (token.length < 32) return json({ error: "Unauthorized" }, 401);
+      const linkKey = request.headers.get("x-omnicontrol-link-key") || "";
+      if (token.length < 32 || !/^[a-f0-9]{64}$/i.test(linkKey)) return json({ error: "Unauthorized" }, 401);
 
       const tokenHash = await sha256(token);
+      const linkKeyHash = await sha256(linkKey);
+      const storedLinkKeyHash = await this.state.storage.get("linkKeyHash");
+      if (storedLinkKeyHash && storedLinkKeyHash !== linkKeyHash) {
+        return json({ error: "Device link key mismatch" }, 403);
+      }
+      if (!storedLinkKeyHash) await this.state.storage.put("linkKeyHash", linkKeyHash);
       const storedHash = await this.state.storage.get("tokenHash");
       if (storedHash && storedHash !== tokenHash) {
         return json({ error: "Device credential mismatch" }, 403);
@@ -53,11 +60,11 @@ export class DeviceRelay {
     }
 
     if (url.pathname.startsWith("/mcp/") && request.method === "POST") {
-      const token = bearer(request);
-      if (!token) return json({ error: "Unauthorized" }, 401);
-      const tokenHash = await sha256(token);
-      const storedHash = await this.state.storage.get("tokenHash");
-      if (!storedHash || storedHash !== tokenHash) return json({ error: "Unauthorized" }, 401);
+      const linkKey = url.pathname.split("/")[3] || "";
+      if (!/^[a-f0-9]{64}$/i.test(linkKey)) return json({ error: "Unauthorized" }, 401);
+      const linkKeyHash = await sha256(linkKey);
+      const storedLinkKeyHash = await this.state.storage.get("linkKeyHash");
+      if (!storedLinkKeyHash || storedLinkKeyHash !== linkKeyHash) return json({ error: "Unauthorized" }, 401);
 
       const activeSocket = this.state.getWebSockets().find((socket) => socket.readyState === WebSocket.OPEN);
       if (!activeSocket) return json({ error: "Android device is offline" }, 503);
@@ -139,7 +146,7 @@ export default {
     }
 
     const connectMatch = url.pathname.match(/^\/device\/(OC-[A-F0-9]{32})\/connect$/i);
-    const mcpMatch = url.pathname.match(/^\/mcp\/(OC-[A-F0-9]{32})$/i);
+    const mcpMatch = url.pathname.match(/^\/mcp\/(OC-[A-F0-9]{32})\/([A-F0-9]{64})$/i);
     const deviceId = connectMatch?.[1] || mcpMatch?.[1];
     if (!deviceId) return json({ error: "Invalid device route" }, 404);
 
