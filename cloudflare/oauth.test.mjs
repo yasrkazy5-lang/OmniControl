@@ -36,7 +36,7 @@ async function createPairingCode(relay) {
     body: "{}"
   }));
   assert.equal(response.status, 200);
-  return (await response.json()).pairing_code;
+  return (await response.json()).pairing_token;
 }
 async function registerClient(relay) {
   const response = await relay.registerClient(new Request("https://device/oauth/register", {
@@ -70,8 +70,8 @@ async function startAuthorization(relay, clientId, verifier) {
   const consentUrl = new URL(response.headers.get("location"));
   return consentUrl.searchParams.get("request_id");
 }
-async function approve(relay, requestId, pairingCode) {
-  const form = new URLSearchParams({ request_id: requestId, pairing_code: pairingCode, decision: "approve" });
+async function approve(relay, requestId, pairingToken) {
+  const form = new URLSearchParams({ request_id: requestId, pairing_token: pairingToken, decision: "approve" });
   return relay.approve(new Request("https://device/oauth/consent", {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
@@ -82,7 +82,7 @@ async function approve(relay, requestId, pairingCode) {
 test("OAuth 2.1 PKCE authorization, pairing approval and token exchange", async () => {
   const { relay, storage } = createRelay();
   await storage.put("deviceCredentialHash", await hash(DEVICE_CREDENTIAL));
-  const pairingCode = await createPairingCode(relay);
+  const pairingToken = await createPairingCode(relay);
   const clientId = await registerClient(relay);
   const verifier = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~";
   const requestId = await startAuthorization(relay, clientId, verifier);
@@ -92,7 +92,7 @@ test("OAuth 2.1 PKCE authorization, pairing approval and token exchange", async 
   assert.match(consentHtml, /OmniControl OAuth Test/);
   assert.match(consentHtml, new RegExp(DEVICE_ID));
 
-  const approved = await approve(relay, requestId, pairingCode);
+  const approved = await approve(relay, requestId, pairingToken);
   assert.equal(approved.status, 303);
   const callback = new URL(approved.headers.get("location"));
   assert.equal(callback.origin, "https://client.example");
@@ -187,16 +187,16 @@ test("ChatGPT CIMD client can authorize without prior DCR registration", async (
   }
 });
 
-test("wrong pairing code cannot authorize a client", async () => {
+test("wrong authorization token cannot authorize a client", async () => {
   const { relay, storage } = createRelay();
   await storage.put("deviceCredentialHash", await hash(DEVICE_CREDENTIAL));
   await createPairingCode(relay);
   const clientId = await registerClient(relay);
   const verifier = "0123456789012345678901234567890123456789012";
   const requestId = await startAuthorization(relay, clientId, verifier);
-  const denied = await approve(relay, requestId, "999999");
+  const denied = await approve(relay, requestId, "invalid-token-value-that-is-long-enough-to-fail-check");
   assert.equal(denied.status, 200);
-  assert.match(await denied.text(), /Invalid or expired pairing code/);
+  assert.match(await denied.text(), /Invalid or expired token/);
   assert.equal(await storage.get("pairingCode") !== undefined, true);
 });
 
