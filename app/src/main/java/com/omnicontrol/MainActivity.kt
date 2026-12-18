@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.sp
 import com.omnicontrol.mcp.McpCredentialStore
 import com.omnicontrol.mcp.McpServerService
 import com.omnicontrol.overlay.FloatingControlService
+import com.omnicontrol.security.ControlSafetyState
 import com.omnicontrol.security.DeviceIdentity
 import com.omnicontrol.security.PermissionStatus
 import org.json.JSONObject
@@ -50,11 +51,13 @@ class MainActivity : ComponentActivity() {
     private lateinit var identity: DeviceIdentity
     private val accessibilityState = mutableStateOf("Checking")
     private val overlayState = mutableStateOf("Checking")
+    private val controlEnabledState = mutableStateOf(true)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         identity = DeviceIdentity(this)
         refreshPermissionStates()
+        controlEnabledState.value = ControlSafetyState.isEnabled(this)
         val keyReady = identity.ensureSigningKey()
         startForegroundService(Intent(this, McpServerService::class.java))
 
@@ -73,6 +76,7 @@ class MainActivity : ComponentActivity() {
                     mcpStatus = if (McpServerService.isRunning) "Running (loopback)" else "Failed to start",
                     accessibility = accessibilityState.value,
                     overlay = overlayState.value,
+                    controlEnabled = controlEnabledState.value,
                     onCopyMcp = {
                         val token = McpCredentialStore(this).getOrCreateToken()
                         val serverConfig = JSONObject()
@@ -82,6 +86,11 @@ class MainActivity : ComponentActivity() {
                         copyText("OmniControl MCP config", config.toString(2))
                     },
                     onCopyName = { copyText("MCP name", MCP_NAME) },
+                    onToggleControl = {
+                        val next = !controlEnabledState.value
+                        ControlSafetyState.setEnabled(this, next)
+                        controlEnabledState.value = next
+                    },
                     onAccessibilitySettings = {
                         startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                     },
@@ -107,6 +116,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         if (::identity.isInitialized) {
             refreshPermissionStates()
+            controlEnabledState.value = ControlSafetyState.isEnabled(this)
             if (PermissionStatus.overlayGranted(this) && !FloatingControlService.isRunning) {
                 startForegroundService(Intent(this, FloatingControlService::class.java))
             }
@@ -140,6 +150,7 @@ private fun Dashboard(
     mcpStatus: String,
     accessibility: String,
     overlay: String,
+    controlEnabled: Boolean,
     onCopyMcp: () -> Unit,
     onCopyName: () -> Unit,
     onAccessibilitySettings: () -> Unit,
