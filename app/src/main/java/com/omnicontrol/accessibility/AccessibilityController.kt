@@ -36,6 +36,20 @@ object AccessibilityController {
         return latch.await(3, TimeUnit.SECONDS) && result.get()
     }
 
+    fun isSensitiveTarget(x: Double, y: Double, width: Int, height: Int): Boolean {
+        val active = service ?: return false
+        val latch = CountDownLatch(1)
+        val result = AtomicBoolean(false)
+        mainHandler.post {
+            result.set(active.isSensitiveTarget(
+                (x.coerceIn(0.0, 1.0) * width).toFloat(),
+                (y.coerceIn(0.0, 1.0) * height).toFloat()
+            ))
+            latch.countDown()
+        }
+        return latch.await(2, TimeUnit.SECONDS) && result.get()
+    }
+
     fun setFocusedText(text: String): Boolean {
         val active = service ?: return false
         val latch = CountDownLatch(1)
