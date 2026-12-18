@@ -142,6 +142,51 @@ test("OAuth 2.1 PKCE authorization, pairing approval and token exchange", async 
   assert.equal(replay.status, 400);
 });
 
+test("ChatGPT CIMD client can authorize without prior DCR registration", async () => {
+  const { relay, storage } = createRelay();
+  await storage.put("deviceCredentialHash", await hash(DEVICE_CREDENTIAL));
+  const pairingCode = await createPairingCode(relay);
+  const clientId = "https://chatgpt.com/oauth/client.json";
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    assert.equal(String(url), clientId);
+    return new Response(JSON.stringify({
+      client_id: clientId,
+      client_name: "ChatGPT",
+      redirect_uris: ["https://chatgpt.com/connector_platform_oauth_redirect"],
+      token_endpoint_auth_methods_supported: ["none", "private_key_jwt"]
+    }), { status: 200, headers: { "content-type": "application/json" } });
+  };
+  try {
+    const verifier = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~";
+    const challenge = await challengeFor(verifier);
+    const params = new URLSearchParams({
+      response_type: "code",
+      client_id: clientId,
+      redirect_uri: "https://chatgpt.com/connector_platform_oauth_redirect",
+      code_challenge: challenge,
+      code_challenge_method: "S256",
+      state: "cimd-state",
+      resource: PUBLIC_ORIGIN + "/mcp/" + DEVICE_ID,
+      scope: "mcp offline_access"
+    });
+    const authorized = await relay.authorize(new Request("https://device/oauth/authorize?" + params, {
+      headers: { "x-omnicontrol-device-id": DEVICE_ID, "x-omnicontrol-origin": PUBLIC_ORIGIN }
+    }));
+    assert.equal(authorized.status, 303);
+    const requestId = new URL(authorized.headers.get("location")).searchParams.get("request_id");
+    const approved = await approve(relay, requestId, pairingCode);
+    assert.equal(approved.status, 303);
+    const callback = new URL(approved.headers.get("location"));
+    assert.equal(callback.searchParams.get("state"), "cimd-state");
+    assert.equal(callback.searchParams.get("iss"), PUBLIC_ORIGIN + "/oauth/" + DEVICE_ID);
+    assert.ok(callback.searchParams.get("code"));
+    assert.ok(await storage.get("client:" + clientId));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("wrong pairing code cannot authorize a client", async () => {
   const { relay, storage } = createRelay();
   await storage.put("deviceCredentialHash", await hash(DEVICE_CREDENTIAL));
