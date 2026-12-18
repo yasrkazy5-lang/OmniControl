@@ -162,7 +162,13 @@ export class DeviceRelay {
     if (!requestedScopes.includes("mcp") || requestedScopes.some((scope) => !["mcp", "offline_access"].includes(scope))) {
       return json({ error: "invalid_scope", reason: "unsupported_or_missing_scope" }, 400);
     }
-    if (u.searchParams.get("response_type") !== "code") return json({ error: "unsupported_response_type" }, 400);
+    const responseType = u.searchParams.get("response_type");
+    if (responseType !== "code") {
+      // response_type is protocol metadata, not a credential. Bound and sanitize
+      // it so the client can reveal whether it omitted or changed the required code flow.
+      const safeResponseType = responseType == null ? null : responseType.slice(0, 40).replace(/[^A-Za-z0-9 _.-]/g, "?");
+      return json({ error: "unsupported_response_type", received_response_type: safeResponseType, supported_response_types: ["code"] }, 400);
+    }
     if (!client) return json({ error: "invalid_client", reason: "client_metadata_unavailable_or_invalid" }, 400);
     if (!redirectUri || !client.redirectUris.includes(redirectUri)) return json({ error: "invalid_request", reason: "redirect_uri_not_registered" }, 400);
     if (u.searchParams.get("code_challenge_method") !== "S256") return json({ error: "invalid_request", reason: "pkce_method_must_be_s256" }, 400);
