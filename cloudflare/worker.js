@@ -110,7 +110,7 @@ export class DeviceRelay {
         !state || state.length > 512) return json({ error: "invalid_request" }, 400);
     const requestId = randomToken(24);
     await this.state.storage.put("auth:" + requestId, { deviceId, resource, clientId, redirectUri, challenge, state, scope: "mcp", createdAt: Date.now(), expiresAt: Date.now()+5*60*1000 });
-    return Response.redirect(new URL("/oauth/" + encodeURIComponent(deviceId) + "/consent?request_id=" + encodeURIComponent(requestId), u.origin), 303);
+    return Response.redirect(new URL("/oauth/" + encodeURIComponent(deviceId) + "/consent?request_id=" + encodeURIComponent(requestId), publicOrigin), 303);
   }
 
   async consentPage(request) {
@@ -171,7 +171,7 @@ export class DeviceRelay {
     const hash = await sha256(token), record = await this.state.storage.get("oauth-token:" + hash);
     const deviceId = request.headers.get("x-omnicontrol-device-id") || "";
     const publicOrigin = request.headers.get("x-omnicontrol-origin") || new URL(request.url).origin;
-    if (!record || record.expiresAt < Date.now() || (record.aud && record.aud !== publicOrigin + "/mcp/" + deviceId)) return json({ error: "invalid_token" }, 401);
+    if (!record || record.expiresAt < Date.now() || (record.aud && record.aud !== publicOrigin + "/mcp/" + deviceId)) return json({ error: "invalid_token" }, 401, { "www-authenticate": `Bearer resource_metadata="${publicOrigin}/.well-known/oauth-protected-resource/mcp/${deviceId}"` });
     const activeSocket = this.state.getWebSockets().find((s) => s.readyState === WebSocket.OPEN);
     if (!activeSocket) return json({ error: "Android device is offline" }, 503);
     const body = await request.text();
