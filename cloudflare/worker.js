@@ -71,9 +71,11 @@ export class DeviceRelay {
   async revokeTokens(request) {
     const token = bearer(request), storedHash = await this.state.storage.get("deviceCredentialHash");
     if (!storedHash || !token || await sha256(token) !== storedHash) return json({ error: "Unauthorized" }, 401);
-    const items = await this.state.storage.list({ prefix: "oauth-token:" });
-    for (const key of items.keys()) await this.state.storage.delete(key);
-    return json({ revoked: items.size });
+    const access = await this.state.storage.list({ prefix: "oauth-token:" });
+    const refresh = await this.state.storage.list({ prefix: "oauth-refresh:" });
+    for (const key of access.keys()) await this.state.storage.delete(key);
+    for (const key of refresh.keys()) await this.state.storage.delete(key);
+    return json({ revoked: access.size + refresh.size });
   }
 
   async createPairingCode(request) {
@@ -88,13 +90,13 @@ export class DeviceRelay {
   async registerClient(request) {
     let body; try { body = await request.json(); } catch { return json({ error: "Invalid JSON" }, 400); }
     if (body.token_endpoint_auth_method !== "none") return json({ error: "Only public PKCE clients are supported" }, 400);
-    if (body.grant_types && (body.grant_types.length !== 1 || body.grant_types[0] !== "authorization_code")) return json({ error: "Only authorization_code is supported" }, 400);
+    if (body.grant_types && (!Array.isArray(body.grant_types) || !body.grant_types.includes("authorization_code") || body.grant_types.some((g) => !["authorization_code", "refresh_token"].includes(g)))) return json({ error: "Unsupported grant type" }, 400);
     if (body.response_types && (body.response_types.length !== 1 || body.response_types[0] !== "code")) return json({ error: "Only code response_type is supported" }, 400);
     const redirects = Array.isArray(body.redirect_uris) ? body.redirect_uris : [];
     if (!redirects.length || redirects.length > 10 || redirects.some((value) => { try { const parsed = new URL(value); return parsed.protocol !== "https:" && !(parsed.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(parsed.hostname)); } catch { return true; } })) return json({ error: "Invalid redirect_uris" }, 400);
     const clientId = randomToken(24);
     await this.state.storage.put("client:" + clientId, { redirectUris: redirects, name: String(body.client_name || "MCP client").slice(0, 80), createdAt: Date.now() });
-    return json({ client_id: clientId, client_id_issued_at: Math.floor(Date.now()/1000), redirect_uris: redirects, token_endpoint_auth_method: "none", grant_types: ["authorization_code"], response_types: ["code"], application_type: "web" }, 201);
+    return json({ client_id: clientId, client_id_issued_at: Math.floor(Date.now()/1000), redirect_uris: redirects, token_endpoint_auth_method: "none", grant_types: ["authorization_code", "refresh_token"], response_types: ["code"], application_type: "web" }, 201);
   }
 
   async authorize(request) {
@@ -112,7 +114,7 @@ export class DeviceRelay {
         u.searchParams.get("code_challenge_method") !== "S256" || !/^[A-Za-z0-9_-]{43,128}$/.test(challenge) ||
         !state || state.length > 512) return json({ error: "invalid_request" }, 400);
     const requestId = randomToken(24);
-    await this.state.storage.put("auth:" + requestId, { deviceId, resource, clientId, redirectUri, challenge, state, scope: "mcp", createdAt: Date.now(), expiresAt: Date.now()+5*60*1000 });
+    await this.state.storage.put("auth:" + requestId, { deviceId, resource, clientId, redirectUri, challenge, state, scope: requestedScopes.join(" "), createdAt: Date.now(), expiresAt: Date.now()+5*60*1000 });
     return Response.redirect(new URL("/oauth/" + encodeURIComponent(deviceId) + "/consent?request_id=" + encodeURIComponent(requestId), publicOrigin), 303);
   }
 
@@ -121,7 +123,7 @@ export class DeviceRelay {
     const pending = await this.state.storage.get("auth:" + id);
     if (!pending || pending.expiresAt < Date.now()) return html("<p>This authorization request expired. Return to your MCP client and try again.</p>");
     const client = await this.state.storage.get("client:" + pending.clientId);
-    return html(`<p><strong>${escapeHtml(client?.name || "MCP client")}</strong> wants to connect to this device:</p><p><code>${escapeHtml(pending.deviceId)}</code></p><p>Requested permission: <strong>MCP access</strong> (tools and device actions allowed by your Android safety settings).</p>
+    return html(`<p><strong>${escapeHtml(client?.name || "MCP client")}</strong> wants to connect to this device:</p><p><code>${escapeHtml(pending.deviceId)}</code></p><p>Requested permissions: <strong>${escapeHtml(pending.scope)}</strong> (tools and device actions remain subject to Android safety settings).</p>
       <p>Enter the one-time pairing code shown inside the OmniControl Android app. The code expires after five minutes.</p>
       <form method="post" action="/oauth/${escapeHtml(pending.deviceId)}/consent"><input type="hidden" name="request_id" value="${escapeHtml(id)}"><label for="code">Device pairing code</label><input id="code" name="pairing_code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required autocomplete="one-time-code"><button name="decision" value="approve">Approve &amp; Connect</button><button class="deny" name="decision" value="deny">Deny</button></form><p class="hint">Only approve if you started this connection from your own MCP client.</p>`);
   }
@@ -158,20 +160,52 @@ export class DeviceRelay {
 
   async exchangeToken(request) {
     const form = await request.formData();
-    if (form.get("grant_type") !== "authorization_code") return json({ error: "unsupported_grant_type" }, 400);
-    const code = String(form.get("code") || ""), clientId = String(form.get("client_id") || "");
-    const verifier = String(form.get("code_verifier") || ""), redirectUri = String(form.get("redirect_uri") || "");
+    const grantType = String(form.get("grant_type") || "");
+    const clientId = String(form.get("client_id") || "");
     const requestedResource = form.get("resource");
+
+    if (grantType === "refresh_token") {
+      const rawRefreshToken = String(form.get("refresh_token") || "");
+      if (!rawRefreshToken || !clientId) return json({ error: "invalid_request" }, 400);
+      const refreshKey = "oauth-refresh:" + await sha256(rawRefreshToken);
+      const record = await this.state.storage.get(refreshKey);
+      if (!record || record.expiresAt < Date.now() || record.clientId !== clientId ||
+          (requestedResource && requestedResource !== record.resource)) return json({ error: "invalid_grant" }, 400);
+      await this.state.storage.delete(refreshKey);
+      return this.issueTokens(record);
+    }
+
+    if (grantType !== "authorization_code") return json({ error: "unsupported_grant_type" }, 400);
+    const code = String(form.get("code") || "");
+    const verifier = String(form.get("code_verifier") || "");
+    const redirectUri = String(form.get("redirect_uri") || "");
     if (!code || !clientId || !/^[A-Za-z0-9._~-]{43,128}$/.test(verifier)) return json({ error: "invalid_request" }, 400);
     const key = "code:" + await sha256(code), record = await this.state.storage.get(key);
-    if (!record || record.expiresAt < Date.now() || record.clientId !== clientId || record.redirectUri !== redirectUri || (requestedResource && requestedResource !== record.resource)) return json({ error: "invalid_grant" }, 400);
+    if (!record || record.expiresAt < Date.now() || record.clientId !== clientId || record.redirectUri !== redirectUri ||
+        (requestedResource && requestedResource !== record.resource)) return json({ error: "invalid_grant" }, 400);
     const digest = await crypto.subtle.digest("SHA-256", encoder.encode(verifier));
     const challenge = btoa(String.fromCharCode(...new Uint8Array(digest))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
     if (challenge !== record.challenge) return json({ error: "invalid_grant" }, 400);
     await this.state.storage.delete(key);
+    return this.issueTokens(record);
+  }
+
+  async issueTokens(record) {
     const accessToken = randomToken(32), tokenHash = await sha256(accessToken);
-    await this.state.storage.put("oauth-token:" + tokenHash, { clientId, scope: record.scope, aud: record.resource, createdAt: Date.now(), expiresAt: Date.now()+60*60*1000 });
-    return json({ access_token: accessToken, token_type: "Bearer", expires_in: 3600, scope: record.scope });
+    await this.state.storage.put("oauth-token:" + tokenHash, {
+      clientId: record.clientId, scope: record.scope, aud: record.resource,
+      createdAt: Date.now(), expiresAt: Date.now()+60*60*1000
+    });
+    const response = { access_token: accessToken, token_type: "Bearer", expires_in: 3600, scope: record.scope };
+    if (record.scope.split(/\s+/).includes("offline_access")) {
+      const refreshToken = randomToken(48);
+      await this.state.storage.put("oauth-refresh:" + await sha256(refreshToken), {
+        clientId: record.clientId, resource: record.resource, scope: record.scope,
+        createdAt: Date.now(), expiresAt: Date.now()+30*24*60*60*1000
+      });
+      response.refresh_token = refreshToken;
+    }
+    return json(response);
   }
 
   async handleMcp(request) {
@@ -221,8 +255,8 @@ export default {
     const deviceId = resourceMeta?.[1] || serverMeta?.[1] || oauth?.[1] || pairing?.[1] || connect?.[1] || mcp?.[1];
     if (!deviceId) return json({ error: "Not found" }, 404);
     const origin = url.origin, id = env.DEVICE_RELAY.idFromName(deviceId.toUpperCase()), stub = env.DEVICE_RELAY.get(id);
-    if (resourceMeta) return json({ resource: origin + "/mcp/" + deviceId, authorization_servers: [origin + "/oauth/" + deviceId], bearer_methods_supported: ["header"], scopes_supported: ["mcp"] });
-    if (serverMeta) return json({ issuer: origin + "/oauth/" + deviceId, authorization_endpoint: origin + "/oauth/" + deviceId + "/authorize", token_endpoint: origin + "/oauth/" + deviceId + "/token", registration_endpoint: origin + "/oauth/" + deviceId + "/register", response_types_supported: ["code"], grant_types_supported: ["authorization_code"], code_challenge_methods_supported: ["S256"], token_endpoint_auth_methods_supported: ["none"], scopes_supported: ["mcp"] });
+    if (resourceMeta) return json({ resource: origin + "/mcp/" + deviceId, authorization_servers: [origin + "/oauth/" + deviceId], bearer_methods_supported: ["header"], scopes_supported: ["mcp", "offline_access"] });
+    if (serverMeta) return json({ issuer: origin + "/oauth/" + deviceId, authorization_endpoint: origin + "/oauth/" + deviceId + "/authorize", token_endpoint: origin + "/oauth/" + deviceId + "/token", registration_endpoint: origin + "/oauth/" + deviceId + "/register", response_types_supported: ["code"], grant_types_supported: ["authorization_code", "refresh_token"], code_challenge_methods_supported: ["S256"], token_endpoint_auth_methods_supported: ["none"], scopes_supported: ["mcp"] });
     if (oauth) { const forwarded = new Request("https://device" + ({register:"/oauth/register",authorize:"/oauth/authorize",consent:"/oauth/consent",token:"/oauth/token"}[oauth[2]]), request); forwarded.headers.set("x-omnicontrol-device-id", deviceId); forwarded.headers.set("x-omnicontrol-origin", origin); return stub.fetch(forwarded); }
     if (pairing) { const forwarded = new Request("https://device/" + pairing[2], request); forwarded.headers.set("x-omnicontrol-device-id", deviceId); forwarded.headers.set("x-omnicontrol-origin", origin); return stub.fetch(forwarded); }
     if (connect) return stub.fetch(new Request("https://device/connect", request));
