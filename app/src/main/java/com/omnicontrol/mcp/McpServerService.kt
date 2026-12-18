@@ -17,6 +17,7 @@ class McpServerService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        showOngoingControlNotification(4101, "OmniControl MCP active", "Secure local MCP connection is running")
         startServer()
     }
 
