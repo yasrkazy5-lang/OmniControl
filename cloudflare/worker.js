@@ -44,10 +44,10 @@ export class DeviceRelay {
       const pair = new WebSocketPair();
       const client = pair[0];
       const server = pair[1];
-      if (this.socket && this.socket.readyState === WebSocket.OPEN) {
-        try { this.socket.close(4001, "Replaced by a new device session"); } catch {}
+      for (const existing of this.state.getWebSockets()) {
+        try { existing.close(4001, "Replaced by a new device session"); } catch {}
       }
-      server.accept();
+      this.state.acceptWebSocket(server);
       this.socket = server;
       return new Response(null, { status: 101, webSocket: client });
     }
@@ -59,9 +59,9 @@ export class DeviceRelay {
       const storedHash = await this.state.storage.get("tokenHash");
       if (!storedHash || storedHash !== tokenHash) return json({ error: "Unauthorized" }, 401);
 
-      if (!this.socket || this.socket.readyState !== WebSocket.OPEN) {
-        return json({ error: "Android device is offline" }, 503);
-      }
+      const activeSocket = this.state.getWebSockets().find((socket) => socket.readyState === WebSocket.OPEN);
+      if (!activeSocket) return json({ error: "Android device is offline" }, 503);
+      this.socket = activeSocket;
 
       const body = await request.text();
       if (new TextEncoder().encode(body).byteLength > MAX_BODY_BYTES) {
@@ -109,13 +109,17 @@ export class DeviceRelay {
   }
 
   webSocketClose(socket, code, reason) {
-    if (this.socket === socket) this.socket = null;
-    this.rejectPending(503, reason || ("Device WebSocket closed (" + code + ")"));
+    if (this.socket === socket) {
+      this.socket = null;
+      this.rejectPending(503, reason || ("Device WebSocket closed (" + code + ")"));
+    }
   }
 
   webSocketError(socket) {
-    if (this.socket === socket) this.socket = null;
-    this.rejectPending(503, "Device WebSocket error");
+    if (this.socket === socket) {
+      this.socket = null;
+      this.rejectPending(503, "Device WebSocket error");
+    }
   }
 
   rejectPending(status, message) {
