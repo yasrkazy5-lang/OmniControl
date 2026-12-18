@@ -5,8 +5,8 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.provider.Settings
 import android.os.Bundle
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -28,7 +28,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -37,9 +36,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.omnicontrol.mcp.McpCredentialStore
 import com.omnicontrol.mcp.McpServerService
-import org.json.JSONObject
+import com.omnicontrol.overlay.FloatingControlService
 import com.omnicontrol.security.DeviceIdentity
 import com.omnicontrol.security.PermissionStatus
+import org.json.JSONObject
 
 private val Background = Color(0xFF070B08)
 private val Panel = Color(0xFF101A13)
@@ -54,8 +54,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         identity = DeviceIdentity(this)
-        accessibilityState.value = if (PermissionStatus.accessibilityEnabled(this)) "Enabled" else "Not enabled"
-        overlayState.value = if (PermissionStatus.overlayGranted(this)) "Granted" else "Not granted"
+        refreshPermissionStates()
         val keyReady = identity.ensureSigningKey()
         startService(Intent(this, McpServerService::class.java))
 
@@ -71,21 +70,50 @@ class MainActivity : ComponentActivity() {
                 Dashboard(
                     deviceId = identity.deviceId,
                     keyStatus = if (keyReady) "Secure key ready" else "Keystore unavailable",
-                    accessibility = if (PermissionStatus.accessibilityEnabled(this)) "Enabled" else "Not enabled",
-                    overlay = if (PermissionStatus.overlayGranted(this)) "Granted" else "Not granted",
+                    accessibility = accessibilityState.value,
+                    overlay = overlayState.value,
                     onCopyMcp = {
                         val token = McpCredentialStore(this).getOrCreateToken()
-                        val config = JSONObject().put("url", MCP_URL)
+                        val config = JSONObject()
+                            .put("url", MCP_URL)
                             .put("headers", JSONObject().put("Authorization", "Bearer $token"))
                         copyText("OmniControl MCP config", config.toString(2))
                     },
-                    onCopyName = { copyText("MCP name", MCP_NAME) }
+                    onCopyName = { copyText("MCP name", MCP_NAME) },
+                    onAccessibilitySettings = {
+                        startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                    },
+                    onFloatingControl = {
+                        if (PermissionStatus.overlayGranted(this)) {
+                            startService(Intent(this, FloatingControlService::class.java))
+                            Toast.makeText(this, "Floating AI bubble started", Toast.LENGTH_SHORT).show()
+                        } else {
+                            startActivity(
+                                Intent(
+                                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                    Uri.parse("package:$packageName")
+                                )
+                            )
+                        }
+                    }
                 )
             }
         }
     }
 
-    override fun onResume() {\n        super.onResume()\n        if (::identity.isInitialized) {\n            accessibilityState.value = if (PermissionStatus.accessibilityEnabled(this)) "Enabled" else "Not enabled"\n            overlayState.value = if (PermissionStatus.overlayGranted(this)) "Granted" else "Not granted"\n        }\n    }\n\n    private fun copyText(label: String, value: String) {
+    override fun onResume() {
+        super.onResume()
+        if (::identity.isInitialized) refreshPermissionStates()
+    }
+
+    private fun refreshPermissionStates() {
+        accessibilityState.value =
+            if (PermissionStatus.accessibilityEnabled(this)) "Enabled" else "Not enabled"
+        overlayState.value =
+            if (PermissionStatus.overlayGranted(this)) "Granted" else "Not granted"
+    }
+
+    private fun copyText(label: String, value: String) {
         val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         clipboard.setPrimaryClip(ClipData.newPlainText(label, value))
         Toast.makeText(this, "$label copied", Toast.LENGTH_SHORT).show()
@@ -93,7 +121,7 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         private const val MCP_NAME = "OmniControl"
-        // Loopback is intentionally local-only. A secure public HTTPS relay is a separate phase.
+        // Loopback is intentionally local-only. Remote access requires a secure HTTPS relay.
         private const val MCP_URL = "http://127.0.0.1:8765/mcp"
     }
 }
@@ -105,7 +133,9 @@ private fun Dashboard(
     accessibility: String,
     overlay: String,
     onCopyMcp: () -> Unit,
-    onCopyName: () -> Unit
+    onCopyName: () -> Unit,
+    onAccessibilitySettings: () -> Unit,
+    onFloatingControl: () -> Unit
 ) {
     Surface(modifier = Modifier.fillMaxSize(), color = Background) {
         Column(
@@ -125,7 +155,8 @@ private fun Dashboard(
             }
 
             Column(
-                modifier = Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(20.dp)).padding(18.dp),
+                modifier = Modifier.fillMaxWidth()
+                    .background(Panel, RoundedCornerShape(20.dp)).padding(18.dp),
                 verticalArrangement = Arrangement.spacedBy(9.dp)
             ) {
                 Text("MCP CONNECTION", color = Neon, fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -144,11 +175,15 @@ private fun Dashboard(
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1B2B20)),
                     shape = RoundedCornerShape(12.dp)
                 ) { Text("COPY MCP NAME", color = Color.White, fontWeight = FontWeight.Bold) }
-                Text("Copies the endpoint and device authorization header. This endpoint is local to this Android device; remote AI access requires a secure HTTPS relay.", color = Muted, fontSize = 10.sp)
+                Text(
+                    "Copies the endpoint and device authorization header. Local to this Android device; remote AI access needs a secure HTTPS relay.",
+                    color = Muted, fontSize = 10.sp
+                )
             }
 
             Column(
-                modifier = Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(20.dp)).padding(18.dp),
+                modifier = Modifier.fillMaxWidth()
+                    .background(Panel, RoundedCornerShape(20.dp)).padding(18.dp),
                 verticalArrangement = Arrangement.spacedBy(13.dp)
             ) {
                 Text("DEVICE DIAGNOSTICS", color = Neon, fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -157,6 +192,18 @@ private fun Dashboard(
                 DiagnosticRow("Android Keystore", keyStatus)
                 DiagnosticRow("Accessibility", accessibility)
                 DiagnosticRow("Overlay permission", overlay)
+                Button(
+                    onClick = onFloatingControl,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(containerColor = Neon),
+                    shape = RoundedCornerShape(12.dp)
+                ) { Text("ENABLE FLOATING AI BUBBLE", fontWeight = FontWeight.Bold) }
+                Button(
+                    onClick = onAccessibilitySettings,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1B2B20)),
+                    shape = RoundedCornerShape(12.dp)
+                ) { Text("OPEN ACCESSIBILITY SETTINGS", color = Color.White) }
             }
 
             Spacer(Modifier.weight(1f))
