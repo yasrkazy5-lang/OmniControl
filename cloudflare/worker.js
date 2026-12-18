@@ -136,21 +136,28 @@ export class DeviceRelay {
         headers: { accept: "application/json" },
         signal: AbortSignal.timeout(5000)
       });
-      if (!response.ok) return null;
+      if (!response.ok) {
+        console.warn(JSON.stringify({ event: "oauth_cimd_rejected", reason: "metadata_http_error", status: response.status }));
+        return null;
+      }
       const metadata = await response.json();
       const methods = Array.isArray(metadata.token_endpoint_auth_methods_supported)
         ? metadata.token_endpoint_auth_methods_supported
         : [metadata.token_endpoint_auth_method || "none"];
       const redirects = Array.isArray(metadata.redirect_uris) ? metadata.redirect_uris : [];
-      if (metadata.client_id !== clientId || !methods.includes("none") ||
-          !redirects.length || redirects.length > 10 ||
-          redirects.some((value) => {
-            try {
-              const parsed = new URL(value);
-              return parsed.protocol !== "https:" &&
-                !(parsed.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(parsed.hostname));
-            } catch { return true; }
-          })) return null;
+      const invalid = metadata.client_id !== clientId || !methods.includes("none") ||
+        !redirects.length || redirects.length > 10 ||
+        redirects.some((value) => {
+          try {
+            const parsed = new URL(value);
+            return parsed.protocol !== "https:" &&
+              !(parsed.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(parsed.hostname));
+          } catch { return true; }
+        });
+      if (invalid) {
+        console.warn(JSON.stringify({ event: "oauth_cimd_rejected", reason: "metadata_validation_failed", hasClientId: metadata.client_id === clientId, supportsPublicClient: methods.includes("none"), redirectCount: redirects.length }));
+        return null;
+      }
       const client = {
         redirectUris: redirects,
         name: String(metadata.client_name || metadata.name || "ChatGPT").slice(0, 80),
@@ -159,7 +166,10 @@ export class DeviceRelay {
       };
       await this.state.storage.put("client:" + clientId, client);
       return client;
-    } catch { return null; }
+    } catch (error) {
+      console.warn(JSON.stringify({ event: "oauth_cimd_rejected", reason: error?.name === "TimeoutError" ? "metadata_fetch_timeout" : "metadata_fetch_failed", errorType: String(error?.name || "Error").slice(0, 40) }));
+      return null;
+    }
   }
 
   async authorize(request) {
@@ -173,26 +183,27 @@ export class DeviceRelay {
     const challenge = u.searchParams.get("code_challenge") || "";
     const state = u.searchParams.get("state") || "";
     const requestedScopes = (u.searchParams.get("scope") || "mcp").split(/\s+/).filter(Boolean);
-    // Return safe, machine-readable diagnostics instead of collapsing every
-    // OAuth validation failure into the same opaque invalid_request response.
-    // Never echo client IDs, redirect URIs, state, codes, or PKCE material.
-    if (!deviceId) return json({ error: "invalid_request", reason: "missing_device_context" }, 400);
-    if (resource !== expectedResource) return json({ error: "invalid_target", reason: "resource_mismatch" }, 400);
+    // Log only categorical validation outcomes. Never log client IDs, redirect URIs,
+    // state, authorization codes, bearer credentials, or PKCE material.
+    const reject = (error, reason, extra = {}) => {
+      console.warn(JSON.stringify({ event: "oauth_authorize_rejected", reason, deviceId, hasClientId: !!clientId, hasRedirectUri: !!redirectUri, hasChallenge: !!challenge, hasState: !!state, ...extra }));
+      return json({ error, reason }, 400);
+    };
+    if (!deviceId) return reject("invalid_request", "missing_device_context");
+    if (resource !== expectedResource) return reject("invalid_target", "resource_mismatch");
     if (!requestedScopes.includes("mcp") || requestedScopes.some((scope) => !["mcp", "offline_access"].includes(scope))) {
-      return json({ error: "invalid_scope", reason: "unsupported_or_missing_scope" }, 400);
+      return reject("invalid_scope", "unsupported_or_missing_scope");
     }
     const responseType = u.searchParams.get("response_type");
     if (responseType !== "code") {
-      // response_type is protocol metadata, not a credential. Bound and sanitize
-      // it so the client can reveal whether it omitted or changed the required code flow.
       const safeResponseType = responseType == null ? null : responseType.slice(0, 40).replace(/[^A-Za-z0-9 _.-]/g, "?");
-      return json({ error: "unsupported_response_type", received_response_type: safeResponseType, supported_response_types: ["code"] }, 400);
+      return reject("unsupported_response_type", "response_type_not_code", { receivedResponseType: safeResponseType });
     }
-    if (!client) return json({ error: "invalid_client", reason: "client_metadata_unavailable_or_invalid" }, 400);
-    if (!redirectUri || !client.redirectUris.includes(redirectUri)) return json({ error: "invalid_request", reason: "redirect_uri_not_registered" }, 400);
-    if (u.searchParams.get("code_challenge_method") !== "S256") return json({ error: "invalid_request", reason: "pkce_method_must_be_s256" }, 400);
-    if (!/^[A-Za-z0-9_-]{43,128}$/.test(challenge)) return json({ error: "invalid_request", reason: "pkce_challenge_missing_or_malformed" }, 400);
-    if (!state || state.length > 512) return json({ error: "invalid_request", reason: "state_missing_or_too_long" }, 400);
+    if (!client) return reject("invalid_client", "client_metadata_unavailable_or_invalid");
+    if (!redirectUri || !client.redirectUris.includes(redirectUri)) return reject("invalid_request", "redirect_uri_not_registered", { registeredRedirectCount: client.redirectUris.length });
+    if (u.searchParams.get("code_challenge_method") !== "S256") return reject("invalid_request", "pkce_method_must_be_s256");
+    if (!/^[A-Za-z0-9_-]{43,128}$/.test(challenge)) return reject("invalid_request", "pkce_challenge_missing_or_malformed", { challengeLength: challenge.length });
+    if (!state || state.length > 512) return reject("invalid_request", "state_missing_or_too_long", { stateLength: state.length });
     const requestId = randomToken(24);
     await this.state.storage.put("auth:" + requestId, { deviceId, resource, clientId, redirectUri, challenge, state, scope: requestedScopes.join(" "), createdAt: Date.now(), expiresAt: Date.now()+5*60*1000 });
     return Response.redirect(new URL("/oauth/" + encodeURIComponent(deviceId) + "/consent?request_id=" + encodeURIComponent(requestId), publicOrigin), 303);
