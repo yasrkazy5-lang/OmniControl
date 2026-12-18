@@ -161,7 +161,7 @@ export class DeviceRelay {
 
   async handleMcp(request) {
     const token = bearer(request);
-    if (!token) return json({ error: "invalid_token" }, 401, { "www-authenticate": 'Bearer realm="OmniControl", error="invalid_token"' });
+    if (!token) return json({ error: "invalid_token" }, 401, { "www-authenticate": `Bearer resource_metadata="${new URL(request.url).origin}/.well-known/oauth-protected-resource/mcp/${this.env.DEVICE_ID || ""}"` });
     const hash = await sha256(token), record = await this.state.storage.get("oauth-token:" + hash);
     if (!record || record.expiresAt < Date.now()) return json({ error: "invalid_token" }, 401);
     const activeSocket = this.state.getWebSockets().find((s) => s.readyState === WebSocket.OPEN);
@@ -195,9 +195,9 @@ export default {
     const url = new URL(request.url);
     if (url.pathname === "/health") return json({ status: "ok", service: "OmniControl Relay" });
     const resourceMeta = url.pathname.match(/^\/\.well-known\/oauth-protected-resource\/mcp\/(OC-[A-F0-9]{32})$/i);
-    const serverMeta = url.pathname.match(/^\/\.well-known\/oauth-authorization-server\/(OC-[A-F0-9]{32})$/i);
+    const serverMeta = url.pathname.match(/^\/\.well-known\/oauth-authorization-server\/oauth\/(OC-[A-F0-9]{32})$/i);
     const oauth = url.pathname.match(/^\/oauth\/(OC-[A-F0-9]{32})\/(register|authorize|consent|token)$/i);
-    const pairing = url.pathname.match(/^\/device\/(OC-[A-F0-9]{32})\/pairing-code$/i);
+    const pairing = url.pathname.match(/^\/device\/(OC-[A-F0-9]{32})\/(pairing-code|manual-token|revoke-tokens)$/i);
     const connect = url.pathname.match(/^\/device\/(OC-[A-F0-9]{32})\/connect$/i);
     const mcp = url.pathname.match(/^\/mcp\/(OC-[A-F0-9]{32})$/i);
     const deviceId = resourceMeta?.[1] || serverMeta?.[1] || oauth?.[1] || pairing?.[1] || connect?.[1] || mcp?.[1];
