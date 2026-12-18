@@ -69,7 +69,7 @@ class MainActivity : ComponentActivity() {
             )) {
                 Dashboard(
                     deviceId = identity.deviceId,
-                    keyStatus = if (keyReady) "Secure key ready" else "Keystore unavailable",
+                    keyStatus = if (keyReady) "Secure key ready" else "Keystore unavailable",\n                    mcpStatus = if (McpServerService.isRunning) "Running (loopback)" else "Failed to start",
                     accessibility = accessibilityState.value,
                     overlay = overlayState.value,
                     onCopyMcp = {
@@ -187,7 +187,7 @@ private fun Dashboard(
                 verticalArrangement = Arrangement.spacedBy(13.dp)
             ) {
                 Text("DEVICE DIAGNOSTICS", color = Neon, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                DiagnosticRow("MCP server", "Starting")
+                DiagnosticRow("MCP server", mcpStatus)
                 DiagnosticRow("Device identity", deviceId)
                 DiagnosticRow("Android Keystore", keyStatus)
                 DiagnosticRow("Accessibility", accessibility)
