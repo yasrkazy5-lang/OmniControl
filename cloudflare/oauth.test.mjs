@@ -61,7 +61,7 @@ async function startAuthorization(relay, clientId, verifier) {
     code_challenge_method: "S256",
     state: "test-state",
     resource: PUBLIC_ORIGIN + "/mcp/" + DEVICE_ID,
-    scope: "mcp"
+    scope: "mcp offline_access"
   });
   const response = await relay.authorize(new Request("https://device/oauth/authorize?" + params, {
     headers: { "x-omnicontrol-device-id": DEVICE_ID, "x-omnicontrol-origin": PUBLIC_ORIGIN }
@@ -116,13 +116,23 @@ test("OAuth 2.1 PKCE authorization, pairing approval and token exchange", async 
   const token = await tokenResponse.json();
   assert.equal(token.token_type, "Bearer");
   assert.equal(token.expires_in, 3600);
-  assert.equal(token.scope, "mcp");
+  assert.equal(token.scope, "mcp offline_access");
   assert.ok(token.access_token);
+  assert.ok(token.refresh_token);
 
   const tokenHash = await hash(token.access_token);
   const stored = await storage.get("oauth-token:" + tokenHash);
   assert.equal(stored.aud, PUBLIC_ORIGIN + "/mcp/" + DEVICE_ID);
   assert.equal(stored.clientId, clientId);
+  const refreshRequest = new URLSearchParams({ grant_type: "refresh_token", client_id: clientId, refresh_token: token.refresh_token, resource: PUBLIC_ORIGIN + "/mcp/" + DEVICE_ID });
+  const refreshed = await relay.exchangeToken(new Request("https://device/oauth/token", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: refreshRequest }));
+  assert.equal(refreshed.status, 200);
+  const rotated = await refreshed.json();
+  assert.ok(rotated.access_token);
+  assert.ok(rotated.refresh_token);
+  assert.notEqual(rotated.refresh_token, token.refresh_token);
+  const refreshReplay = await relay.exchangeToken(new Request("https://device/oauth/token", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: refreshRequest }));
+  assert.equal(refreshReplay.status, 400);
 
   const replay = await relay.exchangeToken(new Request("https://device/oauth/token", {
     method: "POST",
@@ -211,6 +221,8 @@ test("protected resource and authorization server metadata use per-device standa
   const authorization = await authorizationResponse.json();
   assert.equal(authorization.issuer, PUBLIC_ORIGIN + "/oauth/" + DEVICE_ID);
   assert.equal(authorization.code_challenge_methods_supported.includes("S256"), true);
+  assert.equal(authorization.grant_types_supported.includes("refresh_token"), true);
+  assert.equal(authorization.scopes_supported.includes("offline_access"), true);
   assert.equal(authorization.token_endpoint, PUBLIC_ORIGIN + "/oauth/" + DEVICE_ID + "/token");
 });
 
