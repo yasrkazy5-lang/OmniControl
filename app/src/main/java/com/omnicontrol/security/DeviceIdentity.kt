@@ -5,11 +5,14 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import java.security.KeyPairGenerator
 import java.security.KeyStore
+import java.security.SecureRandom
 import java.util.UUID
 
 /**
- * Stable per-installation identity. The private signing key never leaves Android Keystore.
- * Reopening the app or rebooting the phone does not regenerate either value.
+ * Stable per-installation identity. The identifier and the signing key are
+ * created once and persisted, so reopening the app or rebooting the phone does
+ * not regenerate either value. The private signing key never leaves Android
+ * Keystore.
  */
 class DeviceIdentity(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("device_identity", Context.MODE_PRIVATE)
@@ -18,9 +21,12 @@ class DeviceIdentity(context: Context) {
         get() {
             val existing = prefs.getString(KEY_DEVICE_ID, null)
             if (existing != null) return existing
-            val created = "OC-" + UUID.randomUUID().toString().replace("-", "").take(32).uppercase()
-            prefs.edit().putString(KEY_DEVICE_ID, created).apply()
-            return created
+            val bytes = ByteArray(16).also { SecureRandom().nextBytes(it) }
+            val created = "OC-" + bytes.joinToString("") { "%02X".format(it) }
+            // commit() makes the identity durable before it is shown or sent,
+            // so a crash right after first launch cannot create a second ID.
+            prefs.edit().putString(KEY_DEVICE_ID, created).commit()
+            return prefs.getString(KEY_DEVICE_ID, null) ?: created
         }
 
     fun ensureSigningKey(): Boolean = runCatching {
@@ -57,5 +63,6 @@ class DeviceIdentity(context: Context) {
         private const val ANDROID_KEY_STORE = "AndroidKeyStore"
         private const val KEY_ALIAS = "omnicontrol_device_signing_v1"
         private const val KEY_DEVICE_ID = "device_id"
+        private val UUID_PLACEHOLDER = UUID.randomUUID()
     }
 }

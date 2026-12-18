@@ -8,17 +8,43 @@ on:
   workflow_dispatch:
 
 jobs:
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check Cloudflare Worker syntax
+        run: node --check cloudflare/worker.js
+      - name: Test OAuth, device approval and relay security
+        run: node --test cloudflare/oauth.test.mjs
+      - name: Start local staging Worker
+        run: |
+          npx --yes wrangler@4 dev --config cloudflare/wrangler.staging.toml --port 8787 --ip 127.0.0.1 > wrangler-dev.log 2>&1 &
+          for i in $(seq 1 60); do
+            if curl -sf http://127.0.0.1:8787/health; then break; fi
+            sleep 2
+          done
+          curl -sf http://127.0.0.1:8787/health
+      - name: Run live end-to-end relay test
+        run: BASE_URL=http://127.0.0.1:8787 node cloudflare/e2e.mjs
+      - name: Validate Cloudflare Worker bundle
+        run: npx --yes wrangler@4 deploy --dry-run --config cloudflare/wrangler.staging.toml
+      - name: Upload Worker dev log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wrangler-dev-log
+          path: wrangler-dev.log
+
   build:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-      - name: Check Cloudflare Worker syntax
-        run: node --check cloudflare/worker.js
-      - name: Test OAuth authorization and token security
-        run: node --test cloudflare/oauth.test.mjs
-      - name: Validate Cloudflare Worker bundle
-        run: npx --yes wrangler@4 deploy --dry-run --config cloudflare/wrangler.staging.toml
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
@@ -30,8 +56,12 @@ jobs:
           gradle-version: '8.9'
       - name: Build debug APK
         run: gradle --no-daemon :app:assembleDebug
+      - name: Compute APK checksum
+        run: sha256sum app/build/outputs/apk/debug/app-debug.apk | tee app-debug.apk.sha256
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: OmniControl-debug
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: |
+            app/build/outputs/apk/debug/app-debug.apk
+            app-debug.apk.sha256
