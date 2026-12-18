@@ -26,8 +26,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -82,7 +80,6 @@ class MainActivity : ComponentActivity() {
         val keyReady = identity.ensureSigningKey()
         startForegroundService(Intent(this, McpServerService::class.java))
         startForegroundService(Intent(this, McpRelayService::class.java))
-        val publicLinkKey = McpCredentialStore(this).getOrCreatePublicLinkKey()
         mcpUrlState.value = "${McpRelayService.RELAY_BASE_URL}/mcp/${identity.deviceId}"
 
         setContent {
@@ -115,18 +112,6 @@ class MainActivity : ComponentActivity() {
                         copyText("OmniControl MCP URL", mcpUrlState.value)
                     },
                     onCopyName = { copyText("MCP name", MCP_NAME) },
-                    onRotateMcp = {
-                        runCatching {
-                            val newKey = McpCredentialStore(this).rotatePublicLinkKey()
-                            mcpUrlState.value = "${McpRelayService.RELAY_BASE_URL}/mcp/${identity.deviceId}"
-                            startForegroundService(
-                                Intent(this, McpRelayService::class.java).setAction(McpRelayService.ACTION_RECONNECT)
-                            )
-                            Toast.makeText(this, "New MCP link created. The old link will be revoked after relay reconnects.", Toast.LENGTH_LONG).show()
-                        }.onFailure {
-                            Toast.makeText(this, "Could not rotate MCP link: ${it.message ?: "unknown error"}", Toast.LENGTH_LONG).show()
-                        }
-                    },
                     onToggleControl = {
                         val next = !controlEnabledState.value
                         ControlSafetyState.setEnabled(this, next)
@@ -246,33 +231,15 @@ private fun Dashboard(
     controlEnabled: Boolean,
     onCopyMcp: () -> Unit,
     onCopyName: () -> Unit,
-    onRotateMcp: () -> Unit,
     onToggleControl: () -> Unit,
     onAccessibilitySettings: () -> Unit,
     onFloatingControl: () -> Unit
 ) {
-    val showRotateDialog = remember { mutableStateOf(false) }
     Surface(modifier = Modifier.fillMaxSize(), color = Background) {
         Column(
             modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(22.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
-            if (showRotateDialog.value) {
-                AlertDialog(
-                    onDismissRequest = { showRotateDialog.value = false },
-                    title = { Text("Regenerate MCP link?") },
-                    text = { Text("This creates a new private link for this phone. The previous link will stop working after the phone reconnects to Cloudflare. Update the MCP connection in ChatGPT afterward.") },
-                    confirmButton = {
-                        TextButton(onClick = {
-                            showRotateDialog.value = false
-                            onRotateMcp()
-                        }) { Text("Regenerate") }
-                    },
-                    dismissButton = {
-                        TextButton(onClick = { showRotateDialog.value = false }) { Text("Cancel") }
-                    }
-                )
-            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -306,18 +273,6 @@ private fun Dashboard(
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1B2B20)),
                     shape = RoundedCornerShape(12.dp)
                 ) { Text("COPY MCP NAME", color = Color.White, fontWeight = FontWeight.Bold) }
-                Button(
-                    onClick = { showRotateDialog.value = true },
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3A2420)),
-                    shape = RoundedCornerShape(12.dp)
-                ) { Text("REGENERATE MCP LINK", color = Color.White, fontWeight = FontWeight.Bold) }
-                Text("OAuth 2.1 + PKCE endpoint. The URL is not a secret; access requires an approved token.", color = Muted, fontSize = 10.sp)
-                Button(onClick = onGeneratePairingCode, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1B2B20)), shape = RoundedCornerShape(12.dp)) { Text("GENERATE 5-MINUTE PAIRING CODE", color = Color.White) }
-                if (pairingCode.isNotBlank()) {
-                    Text("PAIRING CODE: $pairingCode", color = Neon, fontSize = 23.sp, fontWeight = FontWeight.Bold)
-                    Button(onClick = onCopyPairingCode, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1B2B20))) { Text("COPY PAIRING CODE", color = Color.White) }
-                }
                 Button(onClick = onGenerateManualToken, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Neon), shape = RoundedCornerShape(12.dp)) { Text("GENERATE MANUAL ACCESS TOKEN", fontWeight = FontWeight.Bold) }
                 if (manualToken.isNotBlank()) {
                     Text("MANUAL TOKEN — copy it now; it is only displayed in this session.", color = Muted, fontSize = 10.sp)
