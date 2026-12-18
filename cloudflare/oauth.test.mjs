@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { webcrypto } from "node:crypto";
-import { DeviceRelay } from "./worker.js";
+import Worker, { DeviceRelay } from "./worker.js";
 
 if (!globalThis.crypto) globalThis.crypto = webcrypto;
 
@@ -196,4 +196,29 @@ test("MCP rejects tokens issued for a different resource audience", async () => 
     body: "{}"
   }));
   assert.equal(response.status, 401);
+});
+
+test("protected resource and authorization server metadata use per-device standard paths", async () => {
+  const resourceResponse = await Worker.fetch(new Request(PUBLIC_ORIGIN + "/.well-known/oauth-protected-resource/mcp/" + DEVICE_ID), {});
+  assert.equal(resourceResponse.status, 200);
+  const resource = await resourceResponse.json();
+  assert.equal(resource.resource, PUBLIC_ORIGIN + "/mcp/" + DEVICE_ID);
+  assert.deepEqual(resource.authorization_servers, [PUBLIC_ORIGIN + "/oauth/" + DEVICE_ID]);
+
+  const authorizationResponse = await Worker.fetch(new Request(PUBLIC_ORIGIN + "/.well-known/oauth-authorization-server/oauth/" + DEVICE_ID), {});
+  assert.equal(authorizationResponse.status, 200);
+  const authorization = await authorizationResponse.json();
+  assert.equal(authorization.issuer, PUBLIC_ORIGIN + "/oauth/" + DEVICE_ID);
+  assert.equal(authorization.code_challenge_methods_supported.includes("S256"), true);
+  assert.equal(authorization.token_endpoint, PUBLIC_ORIGIN + "/oauth/" + DEVICE_ID + "/token");
+});
+
+test("missing MCP bearer token returns a protected-resource metadata challenge", async () => {
+  const { relay } = createRelay();
+  const env = { DEVICE_RELAY: { idFromName: (id) => id, get: () => ({ fetch: (request) => relay.fetch(request) }) } };
+  const response = await Worker.fetch(new Request(PUBLIC_ORIGIN + "/mcp/" + DEVICE_ID, {
+    method: "POST", headers: { "content-type": "application/json" }, body: "{}"
+  }), env);
+  assert.equal(response.status, 401);
+  assert.match(response.headers.get("www-authenticate"), new RegExp("/.well-known/oauth-protected-resource/mcp/" + DEVICE_ID));
 });
