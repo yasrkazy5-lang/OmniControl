@@ -118,7 +118,7 @@ export class DeviceRelay {
     const pending = await this.state.storage.get("auth:" + id);
     if (!pending || pending.expiresAt < Date.now()) return html("<p>This authorization request expired. Return to your MCP client and try again.</p>");
     const client = await this.state.storage.get("client:" + pending.clientId);
-    return html(`<p><strong>${escapeHtml(client?.name || "MCP client")}</strong> wants to connect to this OmniControl device and use its MCP tools.</p>
+    return html(`<p><strong>${escapeHtml(client?.name || "MCP client")}</strong> wants to connect to this device:</p><p><code>${escapeHtml(pending.deviceId)}</code></p><p>Requested permission: <strong>MCP access</strong> (tools and device actions allowed by your Android safety settings).</p>
       <p>Enter the one-time pairing code shown inside the OmniControl Android app. The code expires after five minutes.</p>
       <form method="post" action="/oauth/${escapeHtml(pending.deviceId)}/consent"><input type="hidden" name="request_id" value="${escapeHtml(id)}"><label for="code">Device pairing code</label><input id="code" name="pairing_code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required autocomplete="one-time-code"><button name="decision" value="approve">Approve &amp; Connect</button><button class="deny" name="decision" value="deny">Deny</button></form><p class="hint">Only approve if you started this connection from your own MCP client.</p>`);
   }
@@ -133,8 +133,13 @@ export class DeviceRelay {
     }
     const supplied = String(form.get("pairing_code") || "");
     const pairing = await this.state.storage.get("pairingCode");
+    const attemptWindow = await this.state.storage.get("pairingAttemptWindow") || { startedAt: Date.now(), count: 0 };
+    if (Date.now() - attemptWindow.startedAt > 5 * 60 * 1000) { attemptWindow.startedAt = Date.now(); attemptWindow.count = 0; }
+    if (attemptWindow.count >= 20) return html("<p>Too many code attempts on this device. Wait five minutes and generate a new pairing code.</p>");
     if (!/^[0-9]{6}$/.test(supplied) || !pairing || pairing.expiresAt < Date.now() || await sha256(supplied) !== pairing.hash) {
       pending.attempts = (pending.attempts || 0) + 1;
+      attemptWindow.count += 1;
+      await this.state.storage.put("pairingAttemptWindow", attemptWindow);
       if (pending.attempts >= 5) await this.state.storage.delete("auth:" + id);
       else await this.state.storage.put("auth:" + id, pending);
       return html(pending.attempts >= 5 ? "<p>Too many attempts. Start a new authorization request.</p>" : "<p>Invalid or expired pairing code. Try again or generate a new code in OmniControl.</p>");
