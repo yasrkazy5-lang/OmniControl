@@ -73,7 +73,8 @@ class MainActivity : ComponentActivity() {
         val keyReady = identity.ensureSigningKey()
         startForegroundService(Intent(this, McpServerService::class.java))
         startForegroundService(Intent(this, McpRelayService::class.java))
-        val remoteMcpUrl = "${McpRelayService.RELAY_BASE_URL}/mcp/${identity.deviceId}"
+        val publicLinkKey = McpCredentialStore(this).getOrCreatePublicLinkKey()
+        val remoteMcpUrl = "${McpRelayService.RELAY_BASE_URL}/mcp/${identity.deviceId}/$publicLinkKey"
 
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(
@@ -94,12 +95,7 @@ class MainActivity : ComponentActivity() {
                     overlay = overlayState.value,
                     controlEnabled = controlEnabledState.value,
                     onCopyMcp = {
-                        val token = McpCredentialStore(this).getOrCreateToken()
-                        val serverConfig = JSONObject()
-                            .put("url", remoteMcpUrl)
-                            .put("headers", JSONObject().put("Authorization", "Bearer $token"))
-                        val config = JSONObject().put("mcpServers", JSONObject().put(MCP_NAME, serverConfig))
-                        copyText("OmniControl MCP config", config.toString(2))
+                        copyText("OmniControl MCP URL", remoteMcpUrl)
                     },
                     onCopyName = { copyText("MCP name", MCP_NAME) },
                     onToggleControl = {
@@ -230,7 +226,7 @@ private fun Dashboard(
                     shape = RoundedCornerShape(12.dp)
                 ) { Text("COPY MCP NAME", color = Color.White, fontWeight = FontWeight.Bold) }
                 Text(
-                    "Copies the remote HTTPS endpoint and device authorization header. Treat the copied configuration as a password.",
+                    "Copies a single private MCP URL. Anyone who has this link can access this device; do not share it publicly.",
                     color = Muted, fontSize = 10.sp
                 )
             }
