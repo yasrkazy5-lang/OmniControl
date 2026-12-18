@@ -1,6 +1,11 @@
 package com.omnicontrol
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
@@ -20,12 +25,16 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.omnicontrol.mcp.McpServerService
+import com.omnicontrol.security.DeviceIdentity
+import com.omnicontrol.security.PermissionStatus
 
 private val Background = Color(0xFF070B08)
 private val Panel = Color(0xFF101A13)
@@ -33,8 +42,14 @@ private val Neon = Color(0xFF28E879)
 private val Muted = Color(0xFF91A398)
 
 class MainActivity : ComponentActivity() {
+    private lateinit var identity: DeviceIdentity
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        identity = DeviceIdentity(this)
+        val keyReady = identity.ensureSigningKey()
+        startService(Intent(this, McpServerService::class.java))
+
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(
                 background = Background,
@@ -44,18 +59,41 @@ class MainActivity : ComponentActivity() {
                 onBackground = Color(0xFFE8F1EA),
                 onSurface = Color(0xFFE8F1EA)
             )) {
-                Dashboard()
+                Dashboard(
+                    deviceId = identity.deviceId,
+                    keyStatus = if (keyReady) "Secure key ready" else "Keystore unavailable",
+                    accessibility = if (PermissionStatus.accessibilityEnabled(this)) "Enabled" else "Not enabled",
+                    overlay = if (PermissionStatus.overlayGranted(this)) "Granted" else "Not granted",
+                    onCopyMcp = { copyText("OmniControl MCP", MCP_URL) },
+                    onCopyName = { copyText("MCP name", MCP_NAME) }
+                )
             }
         }
+    }
+
+    private fun copyText(label: String, value: String) {
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText(label, value))
+        Toast.makeText(this, "$label copied", Toast.LENGTH_SHORT).show()
+    }
+
+    companion object {
+        private const val MCP_NAME = "OmniControl"
+        // Loopback is intentionally local-only. A secure public HTTPS relay is a separate phase.
+        private const val MCP_URL = "http://127.0.0.1:8765/mcp"
     }
 }
 
 @Composable
-private fun Dashboard() {
-    Surface(
-        modifier = Modifier.fillMaxSize(),
-        color = Background
-    ) {
+private fun Dashboard(
+    deviceId: String,
+    keyStatus: String,
+    accessibility: String,
+    overlay: String,
+    onCopyMcp: () -> Unit,
+    onCopyName: () -> Unit
+) {
+    Surface(modifier = Modifier.fillMaxSize(), color = Background) {
         Column(
             modifier = Modifier.fillMaxSize().padding(22.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp)
@@ -69,55 +107,47 @@ private fun Dashboard() {
                     Text("OMNICONTROL", color = Neon, fontSize = 21.sp, fontWeight = FontWeight.Black)
                     Text("DEVICE CONTROL AGENT", color = Muted, fontSize = 10.sp, letterSpacing = 2.sp)
                 }
-                Text("● OFFLINE", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                Text("● LOCAL READY", color = Neon, fontSize = 11.sp, fontWeight = FontWeight.Bold)
             }
 
             Column(
-                modifier = Modifier.fillMaxWidth()
-                    .background(Panel, RoundedCornerShape(20.dp))
-                    .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                modifier = Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(20.dp)).padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(9.dp)
             ) {
                 Text("MCP CONNECTION", color = Neon, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                Text("Not configured", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                Text("Your device-specific MCP address will appear here after secure setup.", color = Muted, fontSize = 12.sp)
-                Spacer(Modifier.height(4.dp))
+                Text(deviceId, color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+                Text("Local MCP endpoint", color = Muted, fontSize = 11.sp)
+                Text("http://127.0.0.1:8765/mcp", color = Color.White, fontSize = 12.sp)
                 Button(
-                    onClick = { },
+                    onClick = onCopyMcp,
                     modifier = Modifier.fillMaxWidth(),
-                    enabled = false,
                     colors = ButtonDefaults.buttonColors(containerColor = Neon),
                     shape = RoundedCornerShape(12.dp)
-                ) {
-                    Text("COPY MCP", fontWeight = FontWeight.Bold)
-                }
+                ) { Text("COPY MCP URL", fontWeight = FontWeight.Bold) }
                 Button(
-                    onClick = { },
+                    onClick = onCopyName,
                     modifier = Modifier.fillMaxWidth(),
-                    enabled = false,
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1B2B20)),
                     shape = RoundedCornerShape(12.dp)
-                ) {
-                    Text("COPY MCP NAME", color = Color.White, fontWeight = FontWeight.Bold)
-                }
+                ) { Text("COPY MCP NAME", color = Color.White, fontWeight = FontWeight.Bold) }
+                Text("Local-only endpoint. Remote AI access needs a secure HTTPS relay.", color = Muted, fontSize = 10.sp)
             }
 
             Column(
-                modifier = Modifier.fillMaxWidth()
-                    .background(Panel, RoundedCornerShape(20.dp))
-                    .padding(18.dp),
+                modifier = Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(20.dp)).padding(18.dp),
                 verticalArrangement = Arrangement.spacedBy(13.dp)
             ) {
-                Text("CONNECTION DIAGNOSTICS", color = Neon, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                DiagnosticRow("MCP server", "Not started")
-                DiagnosticRow("AI client", "Not connected")
-                DiagnosticRow("Accessibility", "Not enabled")
-                DiagnosticRow("Overlay permission", "Not granted")
+                Text("DEVICE DIAGNOSTICS", color = Neon, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                DiagnosticRow("MCP server", "Starting")
+                DiagnosticRow("Device identity", deviceId)
+                DiagnosticRow("Android Keystore", keyStatus)
+                DiagnosticRow("Accessibility", accessibility)
+                DiagnosticRow("Overlay permission", overlay)
             }
 
             Spacer(Modifier.weight(1f))
             Text(
-                "SECURE DEVICE IDENTITY • LOCAL PERMISSION CONTROL",
+                "DEVICE-SPECIFIC IDENTITY • LOCAL MCP TRANSPORT",
                 modifier = Modifier.align(Alignment.CenterHorizontally),
                 color = Muted,
                 fontSize = 9.sp,
@@ -129,11 +159,8 @@ private fun Dashboard() {
 
 @Composable
 private fun DiagnosticRow(label: String, status: String) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Text(label, color = Color.White, fontSize = 13.sp)
-        Text(status, color = Muted, fontSize = 12.sp)
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(label, color = Color.White, fontSize = 12.sp)
+        Text(status, color = Muted, fontSize = 11.sp)
     }
 }
