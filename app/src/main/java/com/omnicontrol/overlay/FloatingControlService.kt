@@ -57,7 +57,7 @@ class FloatingControlService : Service() {
                 OverlayCommandBus.ACTION_CLIENT_IDENTITY -> {
                     currentClientName = intent.getStringExtra("clientName")?.take(48)?.ifBlank { "AI" } ?: "AI"
                     bubbleLabel?.text = clientInitials(currentClientName)
-                    panelText?.text = "$currentClientName\\n$currentStatus"
+                    panelText?.text = "$currentClientName\n$currentStatus"
                 }
                 OverlayCommandBus.ACTION_APPROVAL_REQUEST -> {
                     val id = intent.getStringExtra("approvalId") ?: return
@@ -76,6 +76,7 @@ class FloatingControlService : Service() {
             return
         }
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        currentClientName = getSharedPreferences("mcp_client", Context.MODE_PRIVATE).getString("name", "AI") ?: "AI"
         registerCommandReceiver()
         try {
             showBubble()
@@ -171,12 +172,12 @@ class FloatingControlService : Service() {
     private fun showStatusPanel() {
         if (approvalPanelActive) return
         panelText?.let {
-            it.text = "OMNICONTROL\n$currentStatus"
+            it.text = "$currentClientName\n$currentStatus"
             return
         }
         removePanel()
         val card = TextView(this).apply {
-            text = "OMNICONTROL\n$currentStatus"
+            text = "$currentClientName\n$currentStatus"
             textSize = 13f
             setTextColor(Color.WHITE)
             setPadding(dp(16), dp(14), dp(16), dp(14))
