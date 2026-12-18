@@ -7,6 +7,15 @@ object OverlayCommandBus {
     const val ACTION_STATUS = "com.omnicontrol.action.TASK_STATUS"
     const val ACTION_POINTER = "com.omnicontrol.action.POINTER"
     const val ACTION_APPROVAL_REQUEST = "com.omnicontrol.action.APPROVAL_REQUEST"
+    const val ACTION_CLIENT_IDENTITY = "com.omnicontrol.action.CLIENT_IDENTITY"
+
+    fun publishClientIdentity(context: Context, name: String) {
+        context.sendBroadcast(
+            Intent(ACTION_CLIENT_IDENTITY)
+                .setPackage(context.packageName)
+                .putExtra("clientName", name.take(48))
+        )
+    }
 
     fun publishStatus(context: Context, state: String, message: String) {
         context.sendBroadcast(
