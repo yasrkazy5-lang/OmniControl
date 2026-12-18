@@ -79,6 +79,7 @@ class McpRelayService : Service() {
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 isConnected = false
+                publishConnectionState(false)
                 connecting.set(false)
                 scheduleReconnect()
             }
