@@ -46,6 +46,7 @@ class OmniAccessibilityService : AccessibilityService() {
 
     internal fun setFocusedText(text: String): Boolean {
         val node = rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return false
+        if (node.isPassword) return false
         return node.performAction(
             AccessibilityNodeInfo.ACTION_SET_TEXT,
             Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text) }
