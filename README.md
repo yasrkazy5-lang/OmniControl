@@ -18,6 +18,7 @@ OmniControl is an Android-side agent that exposes a device-specific MCP endpoint
   - `omnicontrol_read_screen` — reads visible accessibility text, clickable labels, and screen bounds for AI navigation.
   - `omnicontrol_set_task_status` — updates the floating status bubble.
   - `omnicontrol_move_pointer` — moves a visible green pointer; its pressed state is visual only.
+  - `omnicontrol_list_apps` — lists installed launchable apps and package names.
   - `omnicontrol_launch_app` — launches an installed app by Android package name.
   - `omnicontrol_tap` — performs a screen tap through Accessibility.
   - `omnicontrol_type_text` — enters text in the focused non-password field.
@@ -57,7 +58,7 @@ Open the repository in Android Studio with JDK 17 and Android SDK 35. A GitHub A
 gradle --no-daemon :app:assembleDebug
 ```
 
-The workflow uploads `app-debug.apk` as an artifact when a run succeeds. A CI debug APK build has succeeded for the current implementation at commit `525f832`. The later source cleanup commit is awaiting its own CI run; no physical-phone test has been completed yet.
+The workflow uploads `app-debug.apk` as an artifact when a run succeeds. The latest verified run is recorded in GitHub Actions; the app still needs a physical-device test. A CI debug APK build has succeeded for the current implementation at commit `525f832`. The later source cleanup commit is awaiting its own CI run; no physical-phone test has been completed yet.
 
 ## Remaining phases
 
