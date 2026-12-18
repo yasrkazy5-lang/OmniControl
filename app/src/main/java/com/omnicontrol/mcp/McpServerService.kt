@@ -6,6 +6,7 @@ import android.os.IBinder
 import com.omnicontrol.accessibility.AccessibilityController
 import com.omnicontrol.overlay.FloatingControlService
 import com.omnicontrol.overlay.OverlayCommandBus
+import com.omnicontrol.security.ActionApprovalManager
 import com.omnicontrol.security.DeviceIdentity
 import com.omnicontrol.security.PermissionStatus
 import com.omnicontrol.showOngoingControlNotification
@@ -166,19 +167,18 @@ class McpServerService : Service() {
             ))
             tools.put(toolDefinition(
                 "omnicontrol_tap",
-                "Performs one screen tap through the user-enabled Accessibility Service. Set sensitive=true for actions that send, delete, purchase, or publish; those require userConfirmed=true.",
+                "Performs one screen tap through the user-enabled Accessibility Service. Set sensitive=true for actions that send, delete, purchase, or publish; OmniControl will request approval on the phone.",
                 objectSchema(
                     JSONObject()
                         .put("x", numberSchema())
                         .put("y", numberSchema())
-                        .put("sensitive", JSONObject().put("type", "boolean"))
-                        .put("userConfirmed", JSONObject().put("type", "boolean")),
+                        .put("sensitive", JSONObject().put("type", "boolean")),
                     JSONArray().put("x").put("y")
                 )
             ))
             tools.put(toolDefinition(
                 "omnicontrol_type_text",
-                "Types into the currently focused non-password field. Sensitive text actions require userConfirmed=true.",
+                "Types into the currently focused non-password field. Sensitive text actions require approval on the phone.",
                 objectSchema(
                     JSONObject()
                         .put("text", JSONObject().put("type", "string").put("maxLength", 2000))
@@ -268,8 +268,12 @@ class McpServerService : Service() {
                 }
                 "omnicontrol_tap" -> {
                     val sensitive = args.optBoolean("sensitive", false)
-                    if (sensitive && !args.optBoolean("userConfirmed", false)) {
-                        toolError(id, "This action is marked sensitive. Ask the user and retry only after confirmation.")
+                    val approved = !sensitive || ActionApprovalManager.request(
+                        this@McpServerService,
+                        "AI requests a sensitive screen tap. Approve only if you recognize this action."
+                    )
+                    if (!approved) {
+                        toolError(id, "Sensitive action was denied, timed out, or no approval overlay is active")
                     } else if (!AccessibilityController.isConnected()) {
                         toolError(id, "Enable OmniControl Accessibility in Android settings first")
                     } else {
@@ -289,8 +293,12 @@ class McpServerService : Service() {
                 }
                 "omnicontrol_type_text" -> {
                     val sensitive = args.optBoolean("sensitive", false)
-                    if (sensitive && !args.optBoolean("userConfirmed", false)) {
-                        toolError(id, "This text action is marked sensitive. Ask the user and retry only after confirmation.")
+                    val approved = !sensitive || ActionApprovalManager.request(
+                        this@McpServerService,
+                        "AI requests sensitive text entry in the currently focused field."
+                    )
+                    if (!approved) {
+                        toolError(id, "Sensitive text entry was denied, timed out, or no approval overlay is active")
                     } else if (!AccessibilityController.isConnected()) {
                         toolError(id, "Enable OmniControl Accessibility in Android settings first")
                     } else {
