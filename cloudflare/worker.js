@@ -88,6 +88,8 @@ export class DeviceRelay {
   async registerClient(request) {
     let body; try { body = await request.json(); } catch { return json({ error: "Invalid JSON" }, 400); }
     if (body.token_endpoint_auth_method !== "none") return json({ error: "Only public PKCE clients are supported" }, 400);
+    if (body.grant_types && (body.grant_types.length !== 1 || body.grant_types[0] !== "authorization_code")) return json({ error: "Only authorization_code is supported" }, 400);
+    if (body.response_types && (body.response_types.length !== 1 || body.response_types[0] !== "code")) return json({ error: "Only code response_type is supported" }, 400);
     const redirects = Array.isArray(body.redirect_uris) ? body.redirect_uris : [];
     if (!redirects.length || redirects.length > 10 || redirects.some((value) => { try { const parsed = new URL(value); return parsed.protocol !== "https:" && !(parsed.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(parsed.hostname)); } catch { return true; } })) return json({ error: "Invalid redirect_uris" }, 400);
     const clientId = randomToken(24);
@@ -158,9 +160,10 @@ export class DeviceRelay {
     if (form.get("grant_type") !== "authorization_code") return json({ error: "unsupported_grant_type" }, 400);
     const code = String(form.get("code") || ""), clientId = String(form.get("client_id") || "");
     const verifier = String(form.get("code_verifier") || ""), redirectUri = String(form.get("redirect_uri") || "");
+    const requestedResource = form.get("resource");
     if (!code || !clientId || !/^[A-Za-z0-9._~-]{43,128}$/.test(verifier)) return json({ error: "invalid_request" }, 400);
     const key = "code:" + await sha256(code), record = await this.state.storage.get(key);
-    if (!record || record.expiresAt < Date.now() || record.clientId !== clientId || record.redirectUri !== redirectUri) return json({ error: "invalid_grant" }, 400);
+    if (!record || record.expiresAt < Date.now() || record.clientId !== clientId || record.redirectUri !== redirectUri || (requestedResource && requestedResource !== record.resource)) return json({ error: "invalid_grant" }, 400);
     const digest = await crypto.subtle.digest("SHA-256", encoder.encode(verifier));
     const challenge = btoa(String.fromCharCode(...new Uint8Array(digest))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
     if (challenge !== record.challenge) return json({ error: "invalid_grant" }, 400);
