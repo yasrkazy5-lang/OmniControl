@@ -104,6 +104,8 @@ class MainActivity : ComponentActivity() {
                     manualToken = manualTokenState.value,
                     tokenActionStatus = tokenActionState.value,
                     onGeneratePairingCode = { requestDeviceCredential("pairing-code", "pairing_code") { pairingCodeState.value = it } },
+                    onCopyPairingCode = { if (pairingCodeState.value.isNotBlank()) copyText("Pairing code", pairingCodeState.value) },
+                    onCopyManualToken = { if (manualTokenState.value.isNotBlank()) copyText("OmniControl access token", manualTokenState.value) },
                     onGenerateManualToken = { requestDeviceCredential("manual-token", "access_token") { manualTokenState.value = it } },
                     onRevokeManualTokens = { requestDeviceCredential("revoke-tokens", "revoked") { manualTokenState.value = ""; tokenActionState.value = "Tokens revoked: $it" } },
                     accessibility = accessibilityState.value,
@@ -231,6 +233,14 @@ private fun Dashboard(
     mcpStatus: String,
     relayStatus: String,
     mcpUrl: String,
+    pairingCode: String,
+    manualToken: String,
+    tokenActionStatus: String,
+    onGeneratePairingCode: () -> Unit,
+    onCopyPairingCode: () -> Unit,
+    onGenerateManualToken: () -> Unit,
+    onCopyManualToken: () -> Unit,
+    onRevokeManualTokens: () -> Unit,
     accessibility: String,
     overlay: String,
     controlEnabled: Boolean,
@@ -302,10 +312,20 @@ private fun Dashboard(
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3A2420)),
                     shape = RoundedCornerShape(12.dp)
                 ) { Text("REGENERATE MCP LINK", color = Color.White, fontWeight = FontWeight.Bold) }
-                Text(
-                    "Copies a single private MCP URL. Anyone who has this link can access this device; do not share it publicly.",
-                    color = Muted, fontSize = 10.sp
-                )
+                Text("OAuth 2.1 + PKCE endpoint. The URL is not a secret; access requires an approved token.", color = Muted, fontSize = 10.sp)
+                Button(onClick = onGeneratePairingCode, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1B2B20)), shape = RoundedCornerShape(12.dp)) { Text("GENERATE 5-MINUTE PAIRING CODE", color = Color.White) }
+                if (pairingCode.isNotBlank()) {
+                    Text("PAIRING CODE: $pairingCode", color = Neon, fontSize = 23.sp, fontWeight = FontWeight.Bold)
+                    Button(onClick = onCopyPairingCode, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1B2B20))) { Text("COPY PAIRING CODE", color = Color.White) }
+                }
+                Button(onClick = onGenerateManualToken, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Neon), shape = RoundedCornerShape(12.dp)) { Text("GENERATE MANUAL ACCESS TOKEN", fontWeight = FontWeight.Bold) }
+                if (manualToken.isNotBlank()) {
+                    Text("MANUAL TOKEN — copy it now; it is only displayed in this session.", color = Muted, fontSize = 10.sp)
+                    Text(manualToken, color = Color.White, fontSize = 11.sp)
+                    Button(onClick = onCopyManualToken, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1B2B20))) { Text("COPY ACCESS TOKEN", color = Color.White) }
+                }
+                Button(onClick = onRevokeManualTokens, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3A2420)), shape = RoundedCornerShape(12.dp)) { Text("REVOKE ALL ACCESS TOKENS", color = Color.White) }
+                Text(tokenActionStatus, color = Muted, fontSize = 10.sp)
             }
 
             Column(
