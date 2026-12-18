@@ -15,6 +15,8 @@ jobs:
         uses: actions/checkout@v4
       - name: Check Cloudflare Worker syntax
         run: node --check cloudflare/worker.js
+      - name: Test OAuth authorization and token security
+        run: node --test cloudflare/oauth.test.mjs
       - name: Validate Cloudflare Worker bundle
         run: npx --yes wrangler@4 deploy --dry-run --config cloudflare/wrangler.staging.toml
       - name: Set up JDK 17
