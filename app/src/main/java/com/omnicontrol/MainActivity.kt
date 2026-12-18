@@ -83,7 +83,7 @@ class MainActivity : ComponentActivity() {
         startForegroundService(Intent(this, McpServerService::class.java))
         startForegroundService(Intent(this, McpRelayService::class.java))
         val publicLinkKey = McpCredentialStore(this).getOrCreatePublicLinkKey()
-        mcpUrlState.value = "${McpRelayService.RELAY_BASE_URL}/mcp/${identity.deviceId}/$publicLinkKey"
+        mcpUrlState.value = "${McpRelayService.RELAY_BASE_URL}/mcp/${identity.deviceId}"
 
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(
@@ -118,7 +118,7 @@ class MainActivity : ComponentActivity() {
                     onRotateMcp = {
                         runCatching {
                             val newKey = McpCredentialStore(this).rotatePublicLinkKey()
-                            mcpUrlState.value = "${McpRelayService.RELAY_BASE_URL}/mcp/${identity.deviceId}/$newKey"
+                            mcpUrlState.value = "${McpRelayService.RELAY_BASE_URL}/mcp/${identity.deviceId}"
                             startForegroundService(
                                 Intent(this, McpRelayService::class.java).setAction(McpRelayService.ACTION_RECONNECT)
                             )
