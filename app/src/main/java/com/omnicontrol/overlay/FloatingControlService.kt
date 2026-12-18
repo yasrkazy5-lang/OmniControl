@@ -11,6 +11,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import com.omnicontrol.showOngoingControlNotification
 import android.widget.FrameLayout
 import android.widget.TextView
 import com.omnicontrol.security.PermissionStatus
