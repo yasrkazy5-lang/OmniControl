@@ -15,6 +15,7 @@ OmniControl is an Android-side agent that exposes a device-specific MCP endpoint
 - Android relay service reconnects with backoff and forwards remote requests to the authenticated local MCP server.
 - MCP tools currently implemented:
   - `omnicontrol_device_status` — read-only device and permission status.
+  - `omnicontrol_read_screen` — reads visible accessibility text, clickable labels, and screen bounds for AI navigation.
   - `omnicontrol_set_task_status` — updates the floating status bubble.
   - `omnicontrol_move_pointer` — moves a visible green pointer; its pressed state is visual only.
   - `omnicontrol_launch_app` — launches an installed app by Android package name.
@@ -42,7 +43,7 @@ The Cloudflare relay is live, but a real end-to-end device connection has not ye
 
 ## Android control limitations
 
-The current tools provide app launch, screen tap, text entry, Back, progress updates, and pointer movement. They do not yet provide screen capture/visual understanding, app-specific file workflows, or reliable multi-step task planning. Some Android apps block accessibility actions, and Android may restrict launching activities from the background.
+The current tools provide app launch, visible accessibility-tree reading, screen tap, text entry, Back, progress updates, and pointer movement. They do not yet provide screenshot-based visual understanding, app-specific file workflows, or reliable multi-step task planning. Some Android apps block accessibility actions, and Android may restrict launching activities from the background.
 
 Sensitive-action detection combines AI-supplied risk marking with a heuristic scan of visible clickable labels. This is a safety layer, not a guarantee that every sensitive action will be recognized. The AI should ask before sending messages, deleting data, purchasing, or publishing, and the phone-side approval card must also be accepted when triggered.
 
