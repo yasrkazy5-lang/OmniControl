@@ -154,9 +154,20 @@ export class DeviceRelay {
     const challenge = u.searchParams.get("code_challenge") || "";
     const state = u.searchParams.get("state") || "";
     const requestedScopes = (u.searchParams.get("scope") || "mcp").split(/\s+/).filter(Boolean);
-    if (!deviceId || resource !== expectedResource || !requestedScopes.includes("mcp") || requestedScopes.some((scope) => !["mcp", "offline_access"].includes(scope)) || u.searchParams.get("response_type") !== "code" || !client || !client.redirectUris.includes(redirectUri) ||
-        u.searchParams.get("code_challenge_method") !== "S256" || !/^[A-Za-z0-9_-]{43,128}$/.test(challenge) ||
-        !state || state.length > 512) return json({ error: "invalid_request" }, 400);
+    // Return safe, machine-readable diagnostics instead of collapsing every
+    // OAuth validation failure into the same opaque invalid_request response.
+    // Never echo client IDs, redirect URIs, state, codes, or PKCE material.
+    if (!deviceId) return json({ error: "invalid_request", reason: "missing_device_context" }, 400);
+    if (resource !== expectedResource) return json({ error: "invalid_target", reason: "resource_mismatch" }, 400);
+    if (!requestedScopes.includes("mcp") || requestedScopes.some((scope) => !["mcp", "offline_access"].includes(scope))) {
+      return json({ error: "invalid_scope", reason: "unsupported_or_missing_scope" }, 400);
+    }
+    if (u.searchParams.get("response_type") !== "code") return json({ error: "unsupported_response_type" }, 400);
+    if (!client) return json({ error: "invalid_client", reason: "client_metadata_unavailable_or_invalid" }, 400);
+    if (!redirectUri || !client.redirectUris.includes(redirectUri)) return json({ error: "invalid_request", reason: "redirect_uri_not_registered" }, 400);
+    if (u.searchParams.get("code_challenge_method") !== "S256") return json({ error: "invalid_request", reason: "pkce_method_must_be_s256" }, 400);
+    if (!/^[A-Za-z0-9_-]{43,128}$/.test(challenge)) return json({ error: "invalid_request", reason: "pkce_challenge_missing_or_malformed" }, 400);
+    if (!state || state.length > 512) return json({ error: "invalid_request", reason: "state_missing_or_too_long" }, 400);
     const requestId = randomToken(24);
     await this.state.storage.put("auth:" + requestId, { deviceId, resource, clientId, redirectUri, challenge, state, scope: requestedScopes.join(" "), createdAt: Date.now(), expiresAt: Date.now()+5*60*1000 });
     return Response.redirect(new URL("/oauth/" + encodeURIComponent(deviceId) + "/consent?request_id=" + encodeURIComponent(requestId), publicOrigin), 303);
