@@ -1,0 +1,29 @@
+package com.omnicontrol.overlay
+
+import android.content.Context
+import android.content.Intent
+
+object OverlayCommandBus {
+    const val ACTION_STATUS = "com.omnicontrol.action.TASK_STATUS"
+    const val ACTION_POINTER = "com.omnicontrol.action.POINTER"
+
+    fun publishStatus(context: Context, state: String, message: String) {
+        context.sendBroadcast(
+            Intent(ACTION_STATUS)
+                .setPackage(context.packageName)
+                .putExtra("state", state.take(40))
+                .putExtra("message", message.take(240))
+        )
+    }
+
+    fun publishPointer(context: Context, x: Double, y: Double, pressed: Boolean, visible: Boolean = true) {
+        context.sendBroadcast(
+            Intent(ACTION_POINTER)
+                .setPackage(context.packageName)
+                .putExtra("x", x.coerceIn(0.0, 1.0))
+                .putExtra("y", y.coerceIn(0.0, 1.0))
+                .putExtra("pressed", pressed)
+                .putExtra("visible", visible)
+        )
+    }
+}
