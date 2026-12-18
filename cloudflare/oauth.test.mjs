@@ -265,6 +265,8 @@ test("protected resource and authorization server metadata use per-device standa
   assert.equal(authorizationResponse.status, 200);
   const authorization = await authorizationResponse.json();
   assert.equal(authorization.issuer, PUBLIC_ORIGIN + "/oauth/" + DEVICE_ID);
+  assert.equal(authorization.authorization_response_iss_parameter_supported, true);
+  assert.equal(authorization.client_id_metadata_document_supported, true);
   assert.equal(authorization.code_challenge_methods_supported.includes("S256"), true);
   assert.equal(authorization.grant_types_supported.includes("refresh_token"), true);
   assert.equal(authorization.scopes_supported.includes("offline_access"), true);
