@@ -202,9 +202,9 @@ class FloatingControlService : Service() {
         buttons.addView(Button(this).apply {
             text = "DENY"
             setOnClickListener {
-                ActionApprovalManager.resolve(approvalId, false)
+                val resolved = ActionApprovalManager.resolve(approvalId, false)
                 removePanel()
-                currentStatus = "DENIED\nAction was not performed"
+                currentStatus = if (resolved) "DENIED\nAction was not performed" else "EXPIRED\nApproval request is no longer active"
                 showStatusPanel()
             }
         })
@@ -213,9 +213,9 @@ class FloatingControlService : Service() {
             setTextColor(Color.rgb(4, 16, 8))
             setBackgroundColor(Color.rgb(40, 232, 121))
             setOnClickListener {
-                ActionApprovalManager.resolve(approvalId, true)
+                val resolved = ActionApprovalManager.resolve(approvalId, true)
                 removePanel()
-                currentStatus = "APPROVED\nExecuting requested action"
+                currentStatus = if (resolved) "APPROVED\nExecuting requested action" else "EXPIRED\nApproval request is no longer active"
                 showStatusPanel()
             }
         })
