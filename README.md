@@ -12,7 +12,7 @@ OmniControl is an Android-side agent that exposes a device-specific MCP endpoint
 - Per-device Protected Resource Metadata and Authorization Server Metadata endpoints.
 - Dynamic Client Registration for public PKCE clients.
 - Cloudflare-hosted consent page. The owner generates a five-minute pairing code in the Android app and enters it on the consent page. The page shows the client and device identity; failed attempts are rate-limited.
-- Short-lived opaque OAuth access tokens. Cloudflare stores only SHA-256 token hashes and binds OAuth tokens to the exact device MCP resource.
+- Short-lived opaque OAuth access tokens plus rotating 30-day refresh tokens when `offline_access` is requested. Cloudflare stores only SHA-256 token hashes and binds tokens to the exact device MCP resource.
 - Manual mode: the Android owner can issue a one-year bearer token, copy it into an MCP client that supports manual bearer authentication, and revoke all access tokens for that device.
 - Separate **Copy MCP** and **Copy MCP name** actions. The MCP URL contains no secret.
 - Android relay service reconnects with backoff and forwards authorized remote requests to the local MCP server.
