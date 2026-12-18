@@ -3,7 +3,7 @@ package com.omnicontrol.overlay
 import android.app.Service
 import android.content.Intent
 import android.graphics.Color
-import android.graphics.PixelFormat
+import android.graphics.PixelFormat\nimport android.graphics.drawable.GradientDrawable
 import android.graphics.Typeface
 import android.os.Build
 import android.os.IBinder
@@ -45,7 +45,7 @@ class FloatingControlService : Service() {
             setTextColor(Color.rgb(4, 16, 8))
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
-            setBackgroundColor(Color.rgb(40, 232, 121))
+            background = GradientDrawable().apply {\n                shape = GradientDrawable.OVAL\n                setColor(Color.rgb(40, 232, 121))\n                setStroke(2, Color.rgb(160, 255, 195))\n            }
             elevation = 12f
         }
         val size = (54 * resources.displayMetrics.density).toInt()
