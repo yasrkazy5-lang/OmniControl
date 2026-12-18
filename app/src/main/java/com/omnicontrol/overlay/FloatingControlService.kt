@@ -23,6 +23,7 @@ class FloatingControlService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        showOngoingControlNotification(4102, "OmniControl floating control", "AI control bubble is active")
         if (!PermissionStatus.overlayGranted(this)) {
             stopSelf()
             return
