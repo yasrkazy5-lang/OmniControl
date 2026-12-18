@@ -6,6 +6,7 @@ import android.content.Intent
 object OverlayCommandBus {
     const val ACTION_STATUS = "com.omnicontrol.action.TASK_STATUS"
     const val ACTION_POINTER = "com.omnicontrol.action.POINTER"
+    const val ACTION_APPROVAL_REQUEST = "com.omnicontrol.action.APPROVAL_REQUEST"
 
     fun publishStatus(context: Context, state: String, message: String) {
         context.sendBroadcast(
