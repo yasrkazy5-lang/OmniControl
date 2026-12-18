@@ -8,11 +8,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * First MCP transport milestone.
- *
- * The server binds only to loopback: other devices on Wi-Fi cannot reach it.
- * Remote access will require a separately authenticated TLS relay; never expose this
- * unauthenticated/plain-HTTP endpoint to the public internet.
+ * Stateless MCP HTTP endpoint bound exclusively to 127.0.0.1.
+ * Bearer authentication is required. Do not expose this plain-HTTP loopback
+ * server to another device or the public internet; remote access needs a TLS relay.
  */
 class McpServerService : Service() {
     private var server: LocalMcpServer? = null
@@ -28,20 +26,35 @@ class McpServerService : Service() {
     }
 
     private fun startServer() {
-        if (server?.isAlive == true) return
+        if (server?.isAlive == true) {
+            isRunning = true
+            return
+        }
         val token = McpCredentialStore(this).getOrCreateToken()
-        server = LocalMcpServer(token).also {
-            runCatching { it.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false) }
+        val candidate = LocalMcpServer(token)
+        try {
+            candidate.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false)
+            server = candidate
+            isRunning = candidate.isAlive
+        } catch (_: Exception) {
+            server = null
+            isRunning = false
         }
     }
 
     override fun onDestroy() {
         server?.stop()
         server = null
+        isRunning = false
         super.onDestroy()
     }
 
-    override fun onBind(intent: Intent?): IBinder? = null\n\n    companion object {\n        @Volatile var isRunning: Boolean = false\n            private set\n    }
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        @Volatile var isRunning: Boolean = false
+            private set
+    }
 
     private class LocalMcpServer(private val token: String) :
         NanoHTTPD("127.0.0.1", PORT) {
@@ -58,8 +71,7 @@ class McpServerService : Service() {
                 return json(Response.Status.NOT_FOUND, errorJson(null, -32600, "Not found"))
             }
 
-            val auth = session.headers["authorization"]
-            if (auth != "Bearer $token") {
+            if (session.headers["authorization"] != "Bearer $token") {
                 return json(Response.Status.UNAUTHORIZED, errorJson(null, -32001, "Unauthorized"))
             }
 
@@ -95,7 +107,7 @@ class McpServerService : Service() {
                 "tools/list" -> result(id, JSONObject().put("tools", JSONArray()
                     .put(JSONObject()
                         .put("name", "omnicontrol_device_status")
-                        .put("description", "Returns the connection and permission status of this Android device. Does not control the device.")
+                        .put("description", "Returns this Android device identity and permission status. It does not control the device.")
                         .put("inputSchema", JSONObject()
                             .put("type", "object")
                             .put("properties", JSONObject())
@@ -123,12 +135,12 @@ class McpServerService : Service() {
             return json(Response.Status.OK, response)
         }
 
-        private fun result(id: Any?, value: JSONObject) = JSONObject()
-            .put("jsonrpc", "2.0").put("id", id).put("result", value)
+        private fun result(id: Any?, value: JSONObject): JSONObject =
+            JSONObject().put("jsonrpc", "2.0").put("id", id).put("result", value)
 
-        private fun errorJson(id: Any?, code: Int, message: String) = JSONObject()
-            .put("jsonrpc", "2.0").put("id", id)
-            .put("error", JSONObject().put("code", code).put("message", message))
+        private fun errorJson(id: Any?, code: Int, message: String): JSONObject =
+            JSONObject().put("jsonrpc", "2.0").put("id", id)
+                .put("error", JSONObject().put("code", code).put("message", message))
 
         private fun json(status: Response.IStatus, value: JSONObject): Response =
             newFixedLengthResponse(status, "application/json; charset=utf-8", value.toString())
