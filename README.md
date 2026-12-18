@@ -1,36 +1,51 @@
 # OmniControl
 
-OmniControl is an Android-side control agent that exposes a device-specific MCP endpoint to an external AI client.
+OmniControl is an Android-side agent that exposes a device-specific MCP endpoint to a compatible AI client.
 
-## Product decisions
+## Current implementation
 
-- No command composer in OmniControl; commands originate in the connected AI client.
-- Each Android installation has its own persistent device identity and cryptographic key.
-- Device keys are generated once and protected by Android Keystore. They are not rotated on ordinary app or device restarts.
-- The home screen provides separate **Copy MCP URL** and **Copy MCP name** actions.
-- Connection diagnostics report actual server, client-authentication, permission, and accessibility-service states.
-- A draggable floating bubble uses the connected AI client's identity/avatar and can show short action-status messages.
-- Android Accessibility Service is used only for user-authorized UI interaction. Other Android capabilities use their dedicated APIs and runtime permissions.
-- Sensitive actions require confirmation; a persistent emergency stop is available.
+- Native Android app using Kotlin and Jetpack Compose.
+- Dark black/green dashboard.
+- Stable per-installation device ID.
+- EC signing key generated and retained in Android Keystore.
+- Random MCP bearer token encrypted with an Android Keystore AES-GCM key; it survives normal app and phone restarts.
+- Separate **Copy MCP config** and **Copy MCP name** actions. The config copy contains the local endpoint and its bearer authorization header.
+- Embedded MCP Streamable HTTP-style JSON-RPC endpoint on `127.0.0.1:8765/mcp`.
+- Authenticated `initialize`, `ping`, `tools/list`, and `tools/call` handling.
+- Initial read-only tool: `omnicontrol_device_status`.
+- Actual Android permission-state checks for Accessibility and display-over-other-apps.
+- User-enabled Accessibility Service declaration.
+- Draggable green floating AI status bubble with a simple status panel.
+- Foreground notifications for the MCP and floating-overlay services.
 
-## Technical direction
+## Important connection limitation
 
-Native Android with Kotlin is the primary implementation because overlays, Accessibility Service, foreground execution, Android Keystore, and Storage Access Framework require direct Android integration. Rust may be introduced later for isolated performance-sensitive components, but it is not a replacement for Android platform APIs.
+The current MCP endpoint binds to **127.0.0.1**. It is reachable only by software running on the same Android device. It is **not yet reachable by ChatGPT or another remote AI service over the internet**. Remote access requires a separate authenticated HTTPS relay/tunnel and a device-pairing flow. Do not expose the current plain-HTTP loopback server directly to the internet.
 
-## Development phases
+The copied MCP config includes a bearer token. Treat it as a password and only paste it into a trusted MCP client running on the same device. Copying it places the secret on the Android clipboard.
 
-1. Android app foundation and dark green/black visual system.
-2. Device identity and secure persistent key storage.
-3. MCP transport, authentication, health checks, and copy actions.
-4. Permission onboarding and diagnostics.
-5. Floating draggable AI bubble and action-status channel.
-6. Accessibility-based UI execution, task safety, logging, and emergency stop.
-7. End-to-end testing on a physical Android device.
+## Android control limitations
 
-## Important platform limits
+The Accessibility Service is currently a permission-ready passive bridge; it does not yet perform taps, typing, app navigation, or messaging. The floating bubble is functional as a draggable overlay, but it currently displays generic OmniControl status rather than a live AI avatar or live task stream.
 
-OmniControl cannot promise unrestricted control of every Android app or system setting. Capabilities depend on Android version, user-granted permissions, app behavior, and platform security restrictions. A visible overlay or accessibility service does not bypass those restrictions.
+Android does not permit unrestricted control of every app. Capabilities depend on Android version, granted permissions, target-app behavior, and user confirmation. Sensitive actions must require explicit confirmation.
 
 ## Build
 
-Open the project in Android Studio with a compatible Android SDK installed. The Android application module is under `app/`.
+Open the repository in Android Studio with JDK 17 and Android SDK 35. A GitHub Actions workflow is included to build the debug APK using Gradle 8.9:
+
+```bash
+gradle --no-daemon :app:assembleDebug
+```
+
+The build workflow uploads `app-debug.apk` as an artifact when a run succeeds.
+
+## Planned phases
+
+1. Complete and verify the Android build on CI and a physical device.
+2. Add secure remote HTTPS relay and device pairing for external AI clients.
+3. Implement accessibility-based screen inspection and safe interaction.
+4. Add real pointer visualization and live task-status updates from the AI client.
+5. Add app launching, file workflows, and user-confirmed messaging workflows.
+6. Add task queue, emergency stop, audit log, and recovery handling.
+7. Test process survival, reboot persistence, and Android OEM battery restrictions.
