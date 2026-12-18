@@ -121,7 +121,7 @@ class McpServerService : Service() {
                             .put("protocolVersion", requestedProtocolVersion)
                             .put("capabilities", JSONObject().put("tools", JSONObject()))
                             .put("serverInfo", JSONObject().put("name", "OmniControl").put("version", "0.1.0")))
-                })
+                }
                 "notifications/initialized" -> return newFixedLengthResponse(
                     Response.Status.ACCEPTED, "application/json", ""
                 )
