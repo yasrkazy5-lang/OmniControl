@@ -90,14 +90,14 @@ class McpServerService : Service() {
             }
             val id = request.opt("id")
             val method = request.optString("method")
-            val params = request.optJSONObject("params") ?: JSONObject()
+            val params = request.optJSONObject("params") ?: JSONObject()\n            val requestedProtocolVersion = params.optString("protocolVersion", "2024-11-05")
 
             val response = when (method) {
                 "initialize" -> JSONObject()
                     .put("jsonrpc", "2.0")
                     .put("id", id)
                     .put("result", JSONObject()
-                        .put("protocolVersion", "2024-11-05")
+                        .put("protocolVersion", requestedProtocolVersion)
                         .put("capabilities", JSONObject().put("tools", JSONObject()))
                         .put("serverInfo", JSONObject()
                             .put("name", "OmniControl")
