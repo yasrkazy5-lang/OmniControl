@@ -99,7 +99,7 @@ class MainActivity : ComponentActivity() {
                     overlay = overlayState.value,
                     controlEnabled = controlEnabledState.value,
                     onCopyMcp = {
-                        copyText("OmniControl MCP URL", remoteMcpUrl)
+                        copyText("OmniControl MCP URL", mcpUrlState.value)
                     },
                     onCopyName = { copyText("MCP name", MCP_NAME) },
                     onRotateMcp = {
