@@ -36,17 +36,17 @@ export class DeviceRelay {
       if (token.length < 32 || !/^[a-f0-9]{64}$/i.test(linkKey)) return json({ error: "Unauthorized" }, 401);
 
       const tokenHash = await sha256(token);
-      const linkKeyHash = await sha256(linkKey);
-      const storedLinkKeyHash = await this.state.storage.get("linkKeyHash");
-      if (storedLinkKeyHash && storedLinkKeyHash !== linkKeyHash) {
-        return json({ error: "Device link key mismatch" }, 403);
-      }
-      if (!storedLinkKeyHash) await this.state.storage.put("linkKeyHash", linkKeyHash);
       const storedHash = await this.state.storage.get("tokenHash");
       if (storedHash && storedHash !== tokenHash) {
         return json({ error: "Device credential mismatch" }, 403);
       }
       if (!storedHash) await this.state.storage.put("tokenHash", tokenHash);
+
+      // The Android app proves device ownership with its independent bearer token.
+      // Accept its current link-key hash so a locally rotated URL immediately revokes
+      // the previous URL without allowing unauthenticated clients to replace it.
+      const linkKeyHash = await sha256(linkKey);
+      await this.state.storage.put("linkKeyHash", linkKeyHash);
 
       const pair = new WebSocketPair();
       const client = pair[0];
