@@ -89,7 +89,20 @@ export class DeviceRelay {
     if (storedHash && storedHash !== tokenHash) return json({ error: "Unauthorized" }, 401);
     if (!storedHash) await this.state.storage.put("deviceCredentialHash", tokenHash);
     const pairingToken = randomToken(32);
-    await this.state.storage.put("pairingCode", { hash: await sha256(pairingToken), expiresAt: Date.now() + 5 * 60 * 1000 });
+    const pairingHash = await sha256(pairingToken);
+    const now = Date.now();
+    // Keep a small set of outstanding one-time tokens. Generating a fresh
+    // token must not invalidate one already copied while the UI is updating.
+    const outstanding = await this.state.storage.list({ prefix: "pairing:" });
+    for (const [key, value] of outstanding) {
+      if (!value || value.expiresAt <= now) await this.state.storage.delete(key);
+    }
+    const current = await this.state.storage.list({ prefix: "pairing:" });
+    if (current.size >= 5) {
+      const oldest = [...current.entries()].sort((a, b) => a[1].createdAt - b[1].createdAt)[0];
+      if (oldest) await this.state.storage.delete(oldest[0]);
+    }
+    await this.state.storage.put("pairing:" + pairingHash, { expiresAt: now + 5 * 60 * 1000, createdAt: now });
     return json({ pairing_token: pairingToken, expires_in: 300 });
   }
 
@@ -204,11 +217,13 @@ export class DeviceRelay {
       return html("<p>Connection denied. You can close this page.</p>");
     }
     const supplied = String(form.get("pairing_token") || "");
-    const pairing = await this.state.storage.get("pairingCode");
+    const suppliedHash = /^[A-Za-z0-9_-]{40,64}$/.test(supplied) ? await sha256(supplied) : "";
+    const pairingKey = suppliedHash ? "pairing:" + suppliedHash : "";
+    const pairing = pairingKey ? await this.state.storage.get(pairingKey) : null;
     const attemptWindow = await this.state.storage.get("pairingAttemptWindow") || { startedAt: Date.now(), count: 0 };
     if (Date.now() - attemptWindow.startedAt > 5 * 60 * 1000) { attemptWindow.startedAt = Date.now(); attemptWindow.count = 0; }
     if (attemptWindow.count >= 20) return html("<p>Too many code attempts on this device. Wait five minutes and generate a new pairing code.</p>");
-    if (!/^[A-Za-z0-9_-]{40,64}$/.test(supplied) || !pairing || pairing.expiresAt < Date.now() || await sha256(supplied) !== pairing.hash) {
+    if (!pairing || pairing.expiresAt <= Date.now()) {
       pending.attempts = (pending.attempts || 0) + 1;
       attemptWindow.count += 1;
       await this.state.storage.put("pairingAttemptWindow", attemptWindow);
@@ -216,7 +231,7 @@ export class DeviceRelay {
       else await this.state.storage.put("auth:" + id, pending);
       return html(pending.attempts >= 5 ? "<p>Too many attempts. Start a new authorization request.</p>" : "<p>Invalid or expired token. Try again or generate a new token in OmniControl.</p>");
     }
-    await this.state.storage.delete("pairingCode");
+    await this.state.storage.delete(pairingKey);
     const code = randomToken(32);
     await this.state.storage.put("code:" + await sha256(code), { ...pending, expiresAt: Date.now()+60*1000 });
     await this.state.storage.delete("auth:" + id);
