@@ -110,7 +110,7 @@ export class DeviceRelay {
     const challenge = u.searchParams.get("code_challenge") || "";
     const state = u.searchParams.get("state") || "";
     const requestedScopes = (u.searchParams.get("scope") || "mcp").split(/\s+/).filter(Boolean);
-    if (!deviceId || resource !== expectedResource || requestedScopes.length !== 1 || requestedScopes[0] !== "mcp" || u.searchParams.get("response_type") !== "code" || !client || !client.redirectUris.includes(redirectUri) ||
+    if (!deviceId || resource !== expectedResource || !requestedScopes.includes("mcp") || requestedScopes.some((scope) => !["mcp", "offline_access"].includes(scope)) || u.searchParams.get("response_type") !== "code" || !client || !client.redirectUris.includes(redirectUri) ||
         u.searchParams.get("code_challenge_method") !== "S256" || !/^[A-Za-z0-9_-]{43,128}$/.test(challenge) ||
         !state || state.length > 512) return json({ error: "invalid_request" }, 400);
     const requestId = randomToken(24);
@@ -256,7 +256,7 @@ export default {
     if (!deviceId) return json({ error: "Not found" }, 404);
     const origin = url.origin, id = env.DEVICE_RELAY.idFromName(deviceId.toUpperCase()), stub = env.DEVICE_RELAY.get(id);
     if (resourceMeta) return json({ resource: origin + "/mcp/" + deviceId, authorization_servers: [origin + "/oauth/" + deviceId], bearer_methods_supported: ["header"], scopes_supported: ["mcp", "offline_access"] });
-    if (serverMeta) return json({ issuer: origin + "/oauth/" + deviceId, authorization_endpoint: origin + "/oauth/" + deviceId + "/authorize", token_endpoint: origin + "/oauth/" + deviceId + "/token", registration_endpoint: origin + "/oauth/" + deviceId + "/register", response_types_supported: ["code"], grant_types_supported: ["authorization_code", "refresh_token"], code_challenge_methods_supported: ["S256"], token_endpoint_auth_methods_supported: ["none"], scopes_supported: ["mcp"] });
+    if (serverMeta) return json({ issuer: origin + "/oauth/" + deviceId, authorization_endpoint: origin + "/oauth/" + deviceId + "/authorize", token_endpoint: origin + "/oauth/" + deviceId + "/token", registration_endpoint: origin + "/oauth/" + deviceId + "/register", response_types_supported: ["code"], grant_types_supported: ["authorization_code", "refresh_token"], code_challenge_methods_supported: ["S256"], token_endpoint_auth_methods_supported: ["none"], scopes_supported: ["mcp", "offline_access"] });
     if (oauth) { const forwarded = new Request("https://device" + ({register:"/oauth/register",authorize:"/oauth/authorize",consent:"/oauth/consent",token:"/oauth/token"}[oauth[2]]), request); forwarded.headers.set("x-omnicontrol-device-id", deviceId); forwarded.headers.set("x-omnicontrol-origin", origin); return stub.fetch(forwarded); }
     if (pairing) { const forwarded = new Request("https://device/" + pairing[2], request); forwarded.headers.set("x-omnicontrol-device-id", deviceId); forwarded.headers.set("x-omnicontrol-origin", origin); return stub.fetch(forwarded); }
     if (connect) return stub.fetch(new Request("https://device/connect", request));
