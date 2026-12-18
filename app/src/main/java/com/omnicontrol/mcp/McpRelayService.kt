@@ -58,6 +58,7 @@ class McpRelayService : Service() {
                 connecting.set(false)
                 retryDelayMs = 3000L
                 isConnected = true
+                publishConnectionState(true)
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
@@ -71,6 +72,7 @@ class McpRelayService : Service() {
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 isConnected = false
+                publishConnectionState(false)
                 connecting.set(false)
                 scheduleReconnect()
             }
@@ -108,6 +110,14 @@ class McpRelayService : Service() {
         webSocket.send(packet.toString())
     }
 
+    private fun publishConnectionState(connected: Boolean) {
+        sendBroadcast(
+            Intent(ACTION_CONNECTION_STATE)
+                .setPackage(packageName)
+                .putExtra("connected", connected)
+        )
+    }
+
     private fun scheduleReconnect() {
         if (stopped.get()) return
         handler.removeCallbacks(reconnectRunnable)
@@ -120,6 +130,7 @@ class McpRelayService : Service() {
     override fun onDestroy() {
         stopped.set(true)
         isConnected = false
+        publishConnectionState(false)
         handler.removeCallbacks(reconnectRunnable)
         socket?.close(1000, "OmniControl stopped")
         socket = null
@@ -136,6 +147,7 @@ class McpRelayService : Service() {
     companion object {
         @Volatile var isConnected: Boolean = false
             private set
+        const val ACTION_CONNECTION_STATE = "com.omnicontrol.action.RELAY_CONNECTION_STATE"
         const val RELAY_BASE_URL = "https://omnicontrol-relay.yasrkazy5.workers.dev"
         private const val LOCAL_MCP_URL = "http://127.0.0.1:8765/mcp"
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
