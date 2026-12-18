@@ -313,3 +313,61 @@ test("missing MCP bearer token returns a protected-resource metadata challenge",
   assert.equal(response.status, 401);
   assert.match(response.headers.get("www-authenticate"), new RegExp("/.well-known/oauth-protected-resource/mcp/" + DEVICE_ID));
 });
+
+
+test("public Worker routes keep pairing creation and OAuth consent in the same device Durable Object", async () => {
+  const { relay, storage } = createRelay();
+  const routedIds = [];
+  const env = { DEVICE_RELAY: {
+    idFromName: (id) => { routedIds.push(id); return id; },
+    get: () => ({ fetch: (request) => relay.fetch(request) })
+  } };
+
+  const pairingResponse = await Worker.fetch(new Request(
+    PUBLIC_ORIGIN + "/device/" + DEVICE_ID + "/pairing-code",
+    { method: "POST", headers: { authorization: "Bearer " + DEVICE_CREDENTIAL, "content-type": "application/json" }, body: "{}" }
+  ), env);
+  assert.equal(pairingResponse.status, 200);
+  const pairingToken = (await pairingResponse.json()).pairing_token;
+
+  const registerResponse = await Worker.fetch(new Request(
+    PUBLIC_ORIGIN + "/oauth/" + DEVICE_ID + "/register",
+    { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({
+      client_name: "Routed OAuth Test", token_endpoint_auth_method: "none",
+      redirect_uris: ["https://client.example/callback"]
+    }) }
+  ), env);
+  assert.equal(registerResponse.status, 201);
+  const clientId = (await registerResponse.json()).client_id;
+
+  const verifier = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~";
+  const params = new URLSearchParams({
+    response_type: "code", client_id: clientId,
+    redirect_uri: "https://client.example/callback",
+    code_challenge: await challengeFor(verifier), code_challenge_method: "S256",
+    state: "routed-state", resource: PUBLIC_ORIGIN + "/mcp/" + DEVICE_ID, scope: "mcp"
+  });
+  const authorizeResponse = await Worker.fetch(new Request(
+    PUBLIC_ORIGIN + "/oauth/" + DEVICE_ID + "/authorize?" + params
+  ), env);
+  assert.equal(authorizeResponse.status, 303);
+  const consentUrl = new URL(authorizeResponse.headers.get("location"));
+  assert.equal(consentUrl.pathname, "/oauth/" + DEVICE_ID + "/consent");
+  const requestId = consentUrl.searchParams.get("request_id");
+
+  const consentPage = await Worker.fetch(new Request(consentUrl), env);
+  assert.equal(consentPage.status, 200);
+  assert.match(await consentPage.text(), new RegExp('action="/oauth/' + DEVICE_ID + '/consent"'));
+
+  const form = new URLSearchParams({ request_id: requestId, pairing_token: pairingToken, decision: "approve" });
+  const approved = await Worker.fetch(new Request(consentUrl, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: form
+  }), env);
+  assert.equal(approved.status, 303);
+  assert.match(approved.headers.get("location"), /^https:\/\/client\.example\/callback\?/);
+  assert.equal(await storage.get("pairing:" + await hash(pairingToken)), undefined);
+  assert.ok(routedIds.length >= 4);
+  assert.ok(routedIds.every((id) => id === DEVICE_ID));
+});
