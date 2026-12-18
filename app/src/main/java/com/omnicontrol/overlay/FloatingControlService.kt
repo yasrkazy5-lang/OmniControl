@@ -3,18 +3,19 @@ package com.omnicontrol.overlay
 import android.app.Service
 import android.content.Intent
 import android.graphics.Color
-import android.graphics.PixelFormat\nimport android.graphics.drawable.GradientDrawable
+import android.graphics.PixelFormat
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.IBinder
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
-import com.omnicontrol.showOngoingControlNotification
 import android.widget.FrameLayout
 import android.widget.TextView
 import com.omnicontrol.security.PermissionStatus
+import com.omnicontrol.showOngoingControlNotification
 
 class FloatingControlService : Service() {
     private lateinit var windowManager: WindowManager
@@ -34,9 +35,12 @@ class FloatingControlService : Service() {
     }
 
     private fun overlayType(): Int =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-        else @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE
+        } else {
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE
+        }
 
     private fun showBubble() {
         val root = FrameLayout(this)
@@ -47,7 +51,11 @@ class FloatingControlService : Service() {
             setTextColor(Color.rgb(4, 16, 8))
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
-            background = GradientDrawable().apply {\n                shape = GradientDrawable.OVAL\n                setColor(Color.rgb(40, 232, 121))\n                setStroke(2, Color.rgb(160, 255, 195))\n            }
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.rgb(40, 232, 121))
+                setStroke(2, Color.rgb(160, 255, 195))
+            }
             elevation = 12f
         }
         val size = (54 * resources.displayMetrics.density).toInt()
@@ -77,7 +85,11 @@ class FloatingControlService : Service() {
             textSize = 13f
             setTextColor(Color.WHITE)
             setPadding(28, 22, 28, 22)
-            setBackgroundColor(Color.rgb(12, 28, 18))
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(12, 28, 18))
+                cornerRadius = 18f
+                setStroke(1, Color.rgb(40, 120, 70))
+            }
             elevation = 16f
         }
         val params = WindowManager.LayoutParams(
@@ -88,7 +100,9 @@ class FloatingControlService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = bubbleParams.x.coerceAtMost(resources.displayMetrics.widthPixels - (280 * resources.displayMetrics.density).toInt())
+            x = bubbleParams.x.coerceAtMost(
+                resources.displayMetrics.widthPixels - (280 * resources.displayMetrics.density).toInt()
+            ).coerceAtLeast(0)
             y = (bubbleParams.y + 62 * resources.displayMetrics.density).toInt()
         }
         panel = card
