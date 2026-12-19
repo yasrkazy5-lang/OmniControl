@@ -1,21 +1,29 @@
 package com.omnicontrol.accessibility
 
+import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.util.Log
 import com.omnicontrol.engine.Gestures
 import com.omnicontrol.engine.ScreenSnapshot
 import com.omnicontrol.engine.TextEngine
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Thread-safe entry point to the accessibility service.
  *
  * Every call is posted to the main thread and bounded by a timeout, so an
  * unresponsive app never blocks the MCP server for long.
+ *
+ * Rule: never wait for a gesture callback *on* the main thread. Gesture
+ * callbacks are delivered on the main thread, so waiting there deadlocks until
+ * the timeout and made swipe/scroll/double-tap fail on real devices.
  */
 object AccessibilityController {
+    private const val TAG = "OmniControlA11y"
     @Volatile private var service: OmniAccessibilityService? = null
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -37,15 +45,67 @@ object AccessibilityController {
         return if (at <= 0L) Long.MAX_VALUE else SystemClock.uptimeMillis() - at
     }
 
+    /** Runs [block] on the main thread and waits for it on the calling thread. */
     private fun <T> withService(timeoutMs: Long, fallback: T, block: (OmniAccessibilityService) -> T): T {
         val active = service ?: return fallback
         val latch = CountDownLatch(1)
         var result: T = fallback
         mainHandler.post {
-            result = runCatching { block(active) }.getOrDefault(fallback)
+            result = runCatching { block(active) }.getOrElse {
+                Log.w(TAG, "accessibility call failed: ${it.message}")
+                fallback
+            }
             latch.countDown()
         }
-        return if (latch.await(timeoutMs, TimeUnit.MILLISECONDS)) result else fallback
+        return runCatching {
+            if (latch.await(timeoutMs, TimeUnit.MILLISECONDS)) result else fallback
+        }.getOrElse { fallback }
+    }
+
+    /**
+     * Posts a gesture dispatch to the main thread and waits for its result on
+     * the calling thread. This is the only correct way to await a gesture.
+     */
+    private fun dispatchAndAwait(
+        timeoutMs: Long,
+        block: (OmniAccessibilityService, (Boolean) -> Unit) -> Boolean
+    ): Boolean {
+        val active = service ?: return false
+        val latch = CountDownLatch(1)
+        val completed = AtomicBoolean(false)
+        mainHandler.post {
+            val accepted = runCatching {
+                block(active) { ok ->
+                    completed.set(ok)
+                    latch.countDown()
+                }
+            }.getOrElse {
+                Log.w(TAG, "gesture dispatch threw: ${it.message}")
+                false
+            }
+            if (!accepted) {
+                completed.set(false)
+                latch.countDown()
+            }
+        }
+        val finished = runCatching { latch.await(timeoutMs, TimeUnit.MILLISECONDS) }.getOrDefault(false)
+        if (!finished) Log.w(TAG, "gesture callback timed out after ${timeoutMs}ms")
+        return finished && completed.get()
+    }
+
+    /**
+     * Waits for the accessibility change counter to advance. Used to report
+     * whether a gesture had a visible effect instead of claiming success from
+     * the dispatch alone. Safe to call from a worker thread.
+     */
+    fun awaitScreenChange(tokenBefore: Long, timeoutMs: Long = 700L): Boolean {
+        if (service == null) return false
+        val deadline = SystemClock.uptimeMillis() + timeoutMs.coerceIn(0L, 3000L)
+        while (SystemClock.uptimeMillis() < deadline) {
+            if (changeToken() != tokenBefore) return true
+            runCatching { Thread.sleep(40) }
+        }
+        return changeToken() != tokenBefore
     }
 
     fun snapshot(): ScreenSnapshot? = withService(4000L, null) { it.captureSnapshot() }
@@ -56,35 +116,32 @@ object AccessibilityController {
     }
 
     fun tap(normalizedX: Double, normalizedY: Double, width: Int, height: Int): Boolean {
-        val active = service ?: return false
         val x = (Gestures.clampUnit(normalizedX) * width).toFloat()
         val y = (Gestures.clampUnit(normalizedY) * height).toFloat()
-        return active.awaitGesture { callback ->
-            mainHandler.post { active.dispatchTap(x, y, callback) }
+        if (width <= 0 || height <= 0) return false
+        return dispatchAndAwait(4000L) { active, callback ->
+            active.dispatchTap(x, y, callback)
+            true
         }
     }
 
     fun longPress(normalizedX: Double, normalizedY: Double, width: Int, height: Int, durationMs: Long): Boolean {
-        val active = service ?: return false
         val x = (Gestures.clampUnit(normalizedX) * width).toFloat()
         val y = (Gestures.clampUnit(normalizedY) * height).toFloat()
-        return active.awaitGesture { callback ->
-            mainHandler.post { active.dispatchLongPress(x, y, durationMs, callback) }
+        if (width <= 0 || height <= 0) return false
+        return dispatchAndAwait(5000L) { active, callback ->
+            active.dispatchLongPress(x, y, durationMs, callback)
+            true
         }
     }
 
     fun doubleTap(normalizedX: Double, normalizedY: Double, width: Int, height: Int): Boolean {
-        val active = service ?: return false
         val x = (Gestures.clampUnit(normalizedX) * width).toFloat()
         val y = (Gestures.clampUnit(normalizedY) * height).toFloat()
-        return withService(4000L, false) {
-            var completed = false
-            val latch = CountDownLatch(1)
-            it.dispatchDoubleTap(x, y) { ok ->
-                completed = ok
-                latch.countDown()
-            }
-            latch.await(3, TimeUnit.SECONDS) && completed
+        if (width <= 0 || height <= 0) return false
+        return dispatchAndAwait(5000L) { active, callback ->
+            active.dispatchDoubleTap(x, y, callback)
+            true
         }
     }
 
@@ -97,16 +154,11 @@ object AccessibilityController {
         height: Int,
         durationMs: Long
     ): Boolean {
-        val active = service ?: return false
+        if (width <= 0 || height <= 0) return false
         val points = Gestures.toPixels(startX.toFloat(), startY.toFloat(), endX.toFloat(), endY.toFloat(), width, height)
-        return withService(4000L, false) {
-            var completed = false
-            val latch = CountDownLatch(1)
-            it.dispatchSwipe(points[0], points[1], points[2], points[3], durationMs) { ok ->
-                completed = ok
-                latch.countDown()
-            }
-            latch.await(3, TimeUnit.SECONDS) && completed
+        return dispatchAndAwait(5000L) { active, callback ->
+            active.dispatchSwipe(points[0], points[1], points[2], points[3], durationMs, callback)
+            true
         }
     }
 
@@ -118,25 +170,33 @@ object AccessibilityController {
         )
     }
 
-    /** Clicks the element with this accessibility id; falls back to its center point. */
-    fun tapElementById(id: String): Boolean = withService(3000L, false) { active ->
-        val node = active.findNodeById(id)
-        if (node == null) {
-            false
-        } else if (active.clickNode(node)) {
-            true
-        } else {
-            val bounds = android.graphics.Rect()
+    private data class NodeTarget(val clicked: Boolean, val normalizedX: Double, val normalizedY: Double)
+
+    /**
+     * Clicks the element with this accessibility id; falls back to its center
+     * point. The node is resolved on the main thread, but the tap gesture is
+     * awaited on the calling thread.
+     */
+    fun tapElementById(id: String): Boolean {
+        val target = withService(3000L, null as NodeTarget?) { active ->
+            val node = active.findNodeById(id) ?: return@withService null
+            if (active.clickNode(node)) return@withService NodeTarget(true, 0.0, 0.0)
+            val bounds = Rect()
             node.getBoundsInScreen(bounds)
+            if (bounds.isEmpty) return@withService null
             val metrics = active.resources.displayMetrics
-            if (bounds.isEmpty) false
-            else tap(
-                bounds.exactCenterX().toDouble() / metrics.widthPixels,
-                bounds.exactCenterY().toDouble() / metrics.heightPixels,
-                metrics.widthPixels,
-                metrics.heightPixels
+            if (metrics.widthPixels <= 0 || metrics.heightPixels <= 0) return@withService null
+            NodeTarget(
+                clicked = false,
+                normalizedX = bounds.exactCenterX().toDouble() / metrics.widthPixels,
+                normalizedY = bounds.exactCenterY().toDouble() / metrics.heightPixels
             )
-        }
+        } ?: return false
+        if (target.clicked) return true
+        val metrics = withService(2000L, null as IntArray?) {
+            intArrayOf(it.resources.displayMetrics.widthPixels, it.resources.displayMetrics.heightPixels)
+        } ?: return false
+        return tap(target.normalizedX, target.normalizedY, metrics[0], metrics[1])
     }
 
     fun tapText(query: String, exact: Boolean = false): Boolean {
@@ -151,9 +211,9 @@ object AccessibilityController {
     }
 
     fun isSensitiveTarget(x: Double, y: Double, width: Int, height: Int): Boolean {
-        val active = service ?: return false
+        if (width <= 0 || height <= 0) return false
         return withService(2000L, false) {
-            active.isSensitiveTarget(
+            it.isSensitiveTarget(
                 (Gestures.clampUnit(x) * width).toFloat(),
                 (Gestures.clampUnit(y) * height).toFloat()
             )

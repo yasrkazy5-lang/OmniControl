@@ -48,6 +48,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.omnicontrol.capture.CaptureRequestGate
 import com.omnicontrol.capture.ScreenCaptureService
 import com.omnicontrol.capture.ScreenCaptureState
 import com.omnicontrol.capture.ScreenshotStoreHolder
@@ -84,13 +85,20 @@ class MainActivity : ComponentActivity() {
     private val controlEnabledState = mutableStateOf(true)
     private val keyStatusState = mutableStateOf("Checking")
     private val captureState = mutableStateOf("Not running")
+    private val captureGate = CaptureRequestGate()
     private val captureLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val data = result.data
-        if (result.resultCode == Activity.RESULT_OK && data != null) {
+        val granted = captureGate.onConsentResult(result.resultCode == Activity.RESULT_OK && data != null)
+        if (!granted || data == null) {
+            captureState.value = "Consent denied"
+            Toast.makeText(this, "Screen capture was not granted", Toast.LENGTH_SHORT).show()
+            return@registerForActivityResult
+        }
+        try {
             startForegroundService(ScreenCaptureService.startIntent(this, result.resultCode, data))
             captureState.value = "Starting…"
-        } else {
-            captureState.value = "Consent denied"
+        } catch (error: Throwable) {
+            captureState.value = "Cannot start capture: ${error.message ?: error.javaClass.simpleName}"
         }
     }
 
@@ -126,7 +134,7 @@ class MainActivity : ComponentActivity() {
                     keyStatus = keyStatusState.value,
                     accessibility = accessibilityState.value,
                     overlay = overlayState.value,
-                    captureStatus = captureState.value,
+                    captureStatus = liveCaptureStatus(),
                     controlEnabled = controlEnabledState.value,
                     onApprove = { McpRelayService.requestDecision(this, it, "approve") },
                     onDeny = { McpRelayService.requestDecision(this, it, "deny") },
@@ -142,13 +150,25 @@ class MainActivity : ComponentActivity() {
                         controlEnabledState.value = next
                     },
                     onScreenCapture = {
-                        if (ScreenCaptureState.running) {
-                            ScreenCaptureService.stop(this)
-                            captureState.value = "Stopping…"
-                        } else {
-                            val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE)
-                                as android.media.projection.MediaProjectionManager
-                            captureLauncher.launch(manager.createScreenCaptureIntent())
+                        when (captureGate.onButtonPressed(ScreenCaptureState.running)) {
+                            CaptureRequestGate.Action.STOP -> {
+                                ScreenCaptureService.stop(this)
+                                captureState.value = "Not running"
+                            }
+                            CaptureRequestGate.Action.IGNORE ->
+                                Toast.makeText(this, "Finish the screen-capture prompt first", Toast.LENGTH_SHORT).show()
+                            CaptureRequestGate.Action.LAUNCH -> {
+                                captureState.value = "Waiting for consent…"
+                                try {
+                                    val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE)
+                                        as android.media.projection.MediaProjectionManager
+                                    captureLauncher.launch(manager.createScreenCaptureIntent())
+                                } catch (error: Throwable) {
+                                    captureGate.onLaunchFailed()
+                                    captureState.value =
+                                        "Cannot open capture consent: ${error.message ?: error.javaClass.simpleName}"
+                                }
+                            }
                         }
                     },
                     onAccessibilitySettings = {
@@ -181,6 +201,18 @@ class MainActivity : ComponentActivity() {
             // whenever the owner opens or returns to the app.
             McpRelayService.requestRefresh(this)
         }
+    }
+
+    /** Live capture status: the service state wins over the last button press. */
+    private fun liveCaptureStatus(): String = when {
+        ScreenCaptureState.running ->
+            "Running (${ScreenCaptureState.width}x${ScreenCaptureState.height})"
+        captureGate.isRequesting -> "Waiting for consent…"
+        ScreenCaptureState.lastError.isNotBlank() -> ScreenCaptureState.lastError
+        // Keep clear, actionable messages; drop stale "Starting…" text.
+        captureState.value.startsWith("Cannot") || captureState.value.startsWith("Consent") ->
+            captureState.value
+        else -> "Not running"
     }
 
     private fun refreshPermissionStates() {

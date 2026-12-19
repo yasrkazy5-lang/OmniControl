@@ -1,5 +1,6 @@
 package com.omnicontrol.overlay
 
+import android.annotation.SuppressLint
 import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -87,6 +88,7 @@ class FloatingControlService : Service() {
         }
     }
 
+    @SuppressLint("UnspecifiedRegisterReceiverFlag") // the flag only exists on API 33+
     private fun registerCommandReceiver() {
         val filter = IntentFilter().apply {
             addAction(OverlayCommandBus.ACTION_STATUS)

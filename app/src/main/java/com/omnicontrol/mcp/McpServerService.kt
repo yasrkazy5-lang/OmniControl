@@ -268,40 +268,55 @@ class McpServerService : Service() {
                     toolError(id, "Long press was denied on the phone")
                 } else if (!AccessibilityController.isConnected()) {
                     toolError(id, "Enable OmniControl Accessibility in Android settings first")
-                } else if (AccessibilityController.longPress(
+                } else {
+                    val token = AccessibilityController.changeToken()
+                    val completed = AccessibilityController.longPress(
                         args.optDouble("x", 0.5), args.optDouble("y", 0.5),
                         metrics.widthPixels, metrics.heightPixels,
                         Gestures.duration(args.optLong("durationMs", Gestures.LONG_PRESS_MS), Gestures.LONG_PRESS_MS)
                     )
-                ) toolResult(id, "Long press dispatched")
-                else toolError(id, "Android did not complete the long-press gesture")
+                    gestureResult(id, "long press", token, completed)
+                }
             }
             "omnicontrol_double_tap" -> {
                 val metrics = resources.displayMetrics
                 if (!AccessibilityController.isConnected()) toolError(id, "Enable OmniControl Accessibility in Android settings first")
-                else if (AccessibilityController.doubleTap(args.optDouble("x", 0.5), args.optDouble("y", 0.5), metrics.widthPixels, metrics.heightPixels)) {
-                    toolResult(id, "Double tap dispatched")
-                } else toolError(id, "Android did not complete the double-tap gesture")
+                else {
+                    val token = AccessibilityController.changeToken()
+                    val completed = AccessibilityController.doubleTap(
+                        args.optDouble("x", 0.5), args.optDouble("y", 0.5),
+                        metrics.widthPixels, metrics.heightPixels
+                    )
+                    gestureResult(id, "double tap", token, completed)
+                }
             }
             "omnicontrol_swipe" -> {
                 val metrics = resources.displayMetrics
                 if (!AccessibilityController.isConnected()) toolError(id, "Enable OmniControl Accessibility in Android settings first")
-                else if (AccessibilityController.swipe(
+                else {
+                    val token = AccessibilityController.changeToken()
+                    val completed = AccessibilityController.swipe(
                         args.optDouble("startX", 0.5), args.optDouble("startY", 0.8),
                         args.optDouble("endX", 0.5), args.optDouble("endY", 0.2),
                         metrics.widthPixels, metrics.heightPixels,
                         Gestures.duration(args.optLong("durationMs", Gestures.DEFAULT_SWIPE_MS), Gestures.DEFAULT_SWIPE_MS)
                     )
-                ) toolResult(id, "Swipe dispatched") else toolError(id, "Android did not complete the swipe gesture")
+                    gestureResult(id, "swipe", token, completed)
+                }
             }
             "omnicontrol_scroll" -> {
                 val metrics = resources.displayMetrics
                 val direction = args.optString("direction", "DOWN")
                 if (!AccessibilityController.isConnected()) toolError(id, "Enable OmniControl Accessibility in Android settings first")
                 else if (direction.uppercase() !in Gestures.directions) toolError(id, "Direction must be one of ${Gestures.directions.joinToString()}")
-                else if (AccessibilityController.scroll(direction, Gestures.amount(args.optDouble("amount", 0.6)), metrics.widthPixels, metrics.heightPixels)) {
-                    toolResult(id, "Scrolled $direction")
-                } else toolError(id, "Android did not complete the scroll gesture")
+                else {
+                    val token = AccessibilityController.changeToken()
+                    val completed = AccessibilityController.scroll(
+                        direction, Gestures.amount(args.optDouble("amount", 0.6)),
+                        metrics.widthPixels, metrics.heightPixels
+                    )
+                    gestureResult(id, "scroll ${direction.uppercase()}", token, completed)
+                }
             }
             "omnicontrol_press_key" -> {
                 val key = TextEngine.normalizeKey(args.optString("key")) ?: args.optString("key").uppercase()
@@ -350,7 +365,10 @@ class McpServerService : Service() {
             "omnicontrol_task_list" -> {
                 val list = JSONArray()
                 tasks.list().forEach { list.put(it.summaryJson()) }
-                toolResult(id, JSONObject().put("tasks", list).toString())
+                toolResult(id, JSONObject()
+                    .put("tasks", list)
+                    .put("counts", tasks.counts())
+                    .toString())
             }
             "omnicontrol_emergency_stop" -> {
                 val stopped = tasks.cancelAll()
@@ -373,7 +391,8 @@ class McpServerService : Service() {
             .put("screenCaptureRunning", ScreenCaptureState.running)
             .put("screenCaptureSize", "${ScreenCaptureState.width}x${ScreenCaptureState.height}")
             .put("streaming", ScreenCaptureState.streamFps > 0.0)
-            .put("activeTasks", tasks.status(null).optJSONArray("tasks")?.length() ?: 0)
+            .put("activeTasks", tasks.activeCount())
+            .put("taskCounts", tasks.counts())
             .put("serverVersion", McpProtocol.SERVER_VERSION)
             .put("mcpTransport", "local-loopback")
 
@@ -411,11 +430,37 @@ class McpServerService : Service() {
             if (FloatingControlService.isRunning) {
                 OverlayCommandBus.publishPointer(this@McpServerService, x, y, true, true)
             }
+            val token = AccessibilityController.changeToken()
             val success = AccessibilityController.tap(x, y, metrics.widthPixels, metrics.heightPixels)
             if (FloatingControlService.isRunning) {
                 OverlayCommandBus.publishPointer(this@McpServerService, x, y, false, true)
             }
-            return if (success) toolResult(id, "Tap dispatched") else toolError(id, "Android did not complete the tap gesture")
+            return gestureResult(id, "tap", token, success, timeoutMs = 500L)
+        }
+
+        /**
+         * A gesture is successful only when Android reports completion. A
+         * visible effect is reported separately; dispatch alone proves nothing.
+         */
+        private fun gestureResult(
+            id: Any?,
+            name: String,
+            tokenBefore: Long,
+            completed: Boolean,
+            timeoutMs: Long = 900L
+        ): JSONObject {
+            if (!completed) return toolError(id, "Android did not complete the $name gesture")
+            val changed = AccessibilityController.awaitScreenChange(tokenBefore, timeoutMs)
+            return toolResult(id, JSONObject()
+                .put("tool", name)
+                .put("completed", true)
+                .put("screenChanged", changed)
+                .put(
+                    "note",
+                    if (changed) "The screen changed after the gesture."
+                    else "Gesture completed, but no accessibility change was seen. It may have hit empty space, or the app may repaint without accessibility events."
+                )
+                .toString())
         }
 
         private fun tapElement(id: Any?, args: JSONObject): JSONObject {
@@ -434,6 +479,7 @@ class McpServerService : Service() {
             if (args.optBoolean("sensitive", false) && !sensitiveApproved(true, "AI wants to tap '${element.label}'.")) {
                 return toolError(id, "Sensitive tap was denied on the phone")
             }
+            val token = AccessibilityController.changeToken()
             val tapped = AccessibilityController.tapElementById(element.id) ||
                 AccessibilityController.tap(
                     element.centerX.toDouble() / snapshot.width.coerceAtLeast(1),
@@ -441,6 +487,7 @@ class McpServerService : Service() {
                     snapshot.width, snapshot.height
                 )
             if (!tapped) return toolError(id, "Android did not complete the tap gesture")
+            AccessibilityController.awaitScreenChange(token, 700L)
             val after = AccessibilityController.snapshot()
             val change = ScreenDiff.compare(snapshot, after)
             return toolResult(id, JSONObject()
@@ -487,6 +534,7 @@ class McpServerService : Service() {
             val waiter = ScreenWaiter()
             val mode = args.optString("mode", "change").lowercase()
             val query = args.optString("text")
+            val tokenBefore = AccessibilityController.changeToken()
             val result = when (mode) {
                 "element" -> waiter.awaitElement(query, args.optBoolean("exact", false), timeoutMs = timeout) {
                     AccessibilityController.snapshot()
@@ -494,15 +542,22 @@ class McpServerService : Service() {
                 "gone" -> waiter.awaitGone(query, args.optBoolean("exact", false), timeoutMs = timeout) {
                     AccessibilityController.snapshot()
                 }
-                else -> waiter.awaitChange(before, timeout) { AccessibilityController.snapshot() }
+                else -> waiter.awaitChange(
+                    before = before,
+                    timeoutMs = timeout,
+                    changedSignal = { AccessibilityController.changeToken() != tokenBefore }
+                ) { AccessibilityController.snapshot() }
             }
             val change = ScreenDiff.compare(before, result.snapshot)
             val payload = JSONObject()
                 .put("satisfied", result.satisfied)
                 .put("elapsedMs", result.elapsedMs)
                 .put("reason", result.reason)
+                .put("changedByAccessibilityEvent", result.changedBySignal)
                 .put("change", change.toJson())
-            return if (result.satisfied) toolResult(id, payload.toString()) else toolError(id, payload.toString())
+            // A timeout is a normal answer, not a protocol error. Clients need
+            // the structured result to decide the next step.
+            return toolResult(id, payload.toString())
         }
 
         private fun ocrNow(quality: Int): JSONObject {

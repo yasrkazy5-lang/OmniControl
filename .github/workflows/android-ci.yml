@@ -61,6 +61,8 @@ jobs:
           echo "First attempt failed. Waiting before one retry."
           sleep 30
           gradle --no-daemon :app:testDebugUnitTest
+      - name: Android lint (static analysis)
+        run: gradle --no-daemon :app:lintDebug
       - name: Build debug APK
         run: gradle --no-daemon :app:assembleDebug
       - name: Compute APK checksum

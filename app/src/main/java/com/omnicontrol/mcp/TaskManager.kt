@@ -4,6 +4,7 @@ import android.content.Context
 import com.omnicontrol.capture.ScreenCaptureState
 import com.omnicontrol.engine.TaskDefinition
 import com.omnicontrol.engine.TaskEngine
+import com.omnicontrol.engine.TaskLifecycle
 import com.omnicontrol.engine.TaskRun
 import com.omnicontrol.engine.TaskStateStore
 import com.omnicontrol.engine.TaskStatus
@@ -56,6 +57,10 @@ class FileTaskStateStore(private val file: File) : TaskStateStore {
  * thread so two AI tasks cannot fight over the screen. Cancellation is a flag
  * checked before every step and retry, and `emergencyStop` cancels everything
  * and switches remote control off.
+ *
+ * Resume is single-flight: a second resume while one is running is rejected,
+ * and a resumed run continues after its last completed step without repeating
+ * finished work.
  */
 class TaskManager(private val context: Context) {
     private val store = FileTaskStateStore(File(context.filesDir, "tasks/state.json"))
@@ -66,12 +71,29 @@ class TaskManager(private val context: Context) {
     private val cancels = ConcurrentHashMap<String, AtomicBoolean>()
     private val active = ConcurrentHashMap<String, TaskRun>()
 
+    /** Serialises start/resume/cancel decisions so two calls cannot race. */
+    private val lifecycleLock = Any()
+
+    init {
+        // A run saved as running after a process restart has no thread. Mark it
+        // interrupted so status is honest and resume can pick it up.
+        runCatching {
+            val now = System.currentTimeMillis()
+            store.list().forEach { saved ->
+                if (TaskLifecycle.markInterrupted(saved, now)) store.save(saved)
+            }
+        }
+    }
+
     fun start(definition: TaskDefinition): TaskRun {
         val cancelFlag = AtomicBoolean(false)
-        cancels[definition.taskId] = cancelFlag
         val initial = TaskRun(definition, TaskStatus.RUNNING, startedAt = System.currentTimeMillis())
-        active[definition.taskId] = initial
-        executorService.execute { runTask(definition, cancelFlag, startAt = 0) }
+        synchronized(lifecycleLock) {
+            cancels[definition.taskId] = cancelFlag
+            active[definition.taskId] = initial
+            store.save(initial)
+            executorService.execute { runTask(definition, cancelFlag, startAt = 0, resumeFrom = null) }
+        }
         return initial
     }
 
@@ -81,21 +103,45 @@ class TaskManager(private val context: Context) {
         if (saved.status == TaskStatus.COMPLETED) {
             return JSONObject().put("ok", false).put("error", "Task already completed")
         }
-        if (cancels[taskId]?.get() == false) {
-            return JSONObject().put("ok", false).put("error", "Task is already running")
+        if (saved.definition.steps.isEmpty()) {
+            return JSONObject().put("ok", false).put("error", "Task has no steps")
         }
-        val cancelFlag = AtomicBoolean(false)
-        cancels[taskId] = cancelFlag
         val startAt = saved.completedSteps.coerceIn(0, saved.definition.steps.size)
-        executorService.execute { runTask(saved.definition, cancelFlag, startAt) }
+        val cancelFlag = AtomicBoolean(false)
+        synchronized(lifecycleLock) {
+            val live = cancels[taskId]
+            if (live != null && !live.get()) {
+                return JSONObject().put("ok", false).put("error", "Task is already running")
+            }
+            cancels[taskId] = cancelFlag
+            val now = System.currentTimeMillis()
+            val resumed = TaskRun(
+                definition = saved.definition,
+                status = TaskStatus.RUNNING,
+                currentIndex = startAt,
+                completedSteps = startAt,
+                attempts = saved.attempts,
+                lastMessage = "resuming from step ${startAt + 1}",
+                startedAt = saved.startedAt.takeIf { it > 0L } ?: now,
+                updatedAt = now
+            )
+            active[taskId] = resumed
+            store.save(resumed)
+            executorService.execute { runTask(saved.definition, cancelFlag, startAt, saved) }
+        }
         return JSONObject()
             .put("ok", true)
             .put("taskId", taskId)
-            .put("resumedFromStep", startAt)
+            .put("resumedFromStep", startAt + 1)
             .put("progressPercent", saved.progressPercent)
     }
 
-    private fun runTask(definition: TaskDefinition, cancelFlag: AtomicBoolean, startAt: Int) {
+    private fun runTask(
+        definition: TaskDefinition,
+        cancelFlag: AtomicBoolean,
+        startAt: Int,
+        resumeFrom: TaskRun?
+    ) {
         val stepExecutor = AndroidStepExecutor(context)
         val run = engine.run(
             definition = definition,
@@ -115,12 +161,14 @@ class TaskManager(private val context: Context) {
                     "${updated.progressPercent}% · ${updated.currentStep?.description ?: updated.definition.title}"
                 )
             },
-            startAt = startAt
+            startAt = startAt,
+            resumeFrom = resumeFrom
         )
         active[definition.taskId] = run
         ScreenCaptureState.taskId = ""
         ScreenCaptureState.stepId = ""
-        cancels.remove(definition.taskId)
+        // Remove only this run's flag; a newer run may have replaced it.
+        cancels.remove(definition.taskId, cancelFlag)
         OverlayCommandBus.publishStatus(
             context,
             if (run.status == TaskStatus.COMPLETED) "DONE" else "ERROR",
@@ -138,15 +186,27 @@ class TaskManager(private val context: Context) {
                 .put("definition", run.definition.toJson())
         }
         val list = JSONArray()
-        val seen = HashSet<String>()
-        active.values.sortedByDescending { it.updatedAt }.forEach { run ->
-            seen.add(run.definition.taskId)
-            list.put(run.summaryJson())
-        }
-        store.list().forEach { run ->
-            if (seen.add(run.definition.taskId)) list.put(run.summaryJson())
-        }
+        allRuns().forEach { list.put(it.summaryJson()) }
         return JSONObject().put("ok", true).put("tasks", list)
+    }
+
+    /** Active in-memory runs only; stored history never counts as active. */
+    fun activeCount(): Int = active.values.count { TaskLifecycle.isActive(it.status) }
+
+    fun counts(): JSONObject {
+        val runs = allRuns()
+        val byStatus = TaskStatus.values().associateWith { status -> runs.count { it.status == status } }
+        return JSONObject()
+            // Only a live in-memory run is active. A saved PENDING task is
+            // resumable, not running.
+            .put("active", activeCount())
+            .put("resumable", byStatus[TaskStatus.PENDING] ?: 0)
+            .put("total", runs.size)
+            .put("running", byStatus[TaskStatus.RUNNING] ?: 0)
+            .put("pending", byStatus[TaskStatus.PENDING] ?: 0)
+            .put("completed", byStatus[TaskStatus.COMPLETED] ?: 0)
+            .put("failed", byStatus[TaskStatus.FAILED] ?: 0)
+            .put("cancelled", byStatus[TaskStatus.CANCELLED] ?: 0)
     }
 
     fun cancel(taskId: String): Boolean {
@@ -156,7 +216,7 @@ class TaskManager(private val context: Context) {
             return true
         }
         val saved = store.load(taskId) ?: return false
-        if (saved.status == TaskStatus.RUNNING || saved.status == TaskStatus.PENDING) {
+        if (TaskLifecycle.isActive(saved.status)) {
             saved.status = TaskStatus.CANCELLED
             saved.lastMessage = "cancelled by client"
             saved.updatedAt = System.currentTimeMillis()
@@ -168,9 +228,14 @@ class TaskManager(private val context: Context) {
 
     fun cancelAll(): Int {
         var count = 0
-        cancels.keys.toList().forEach { id ->
-            cancels[id]?.set(true)
-            count++
+        cancels.entries.toList().forEach { (taskId, flag) ->
+            if (!flag.getAndSet(true)) {
+                count++
+                active[taskId]?.let { run ->
+                    run.status = TaskStatus.CANCELLED
+                    run.updatedAt = System.currentTimeMillis()
+                }
+            }
         }
         return count
     }
@@ -180,7 +245,15 @@ class TaskManager(private val context: Context) {
         ControlSafetyState.setEnabled(context, false)
     }
 
-    fun list(): List<TaskRun> = store.list()
+    /** Durable history merged with the live in-memory state; newest first. */
+    fun list(): List<TaskRun> = allRuns()
+
+    private fun allRuns(): List<TaskRun> {
+        val byId = LinkedHashMap<String, TaskRun>()
+        store.list().forEach { byId[it.definition.taskId] = it }
+        active.values.forEach { byId[it.definition.taskId] = it }
+        return byId.values.sortedByDescending { it.updatedAt }
+    }
 
     fun definition(taskId: String): TaskDefinition? = store.load(taskId)?.definition
 }

@@ -1,9 +1,11 @@
 package com.omnicontrol.capture
 
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
@@ -15,8 +17,9 @@ import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
-import android.os.Looper
+import android.os.SystemClock
 import android.util.DisplayMetrics
+import android.util.Log
 import android.view.WindowManager
 import com.omnicontrol.showOngoingControlNotification
 import org.json.JSONObject
@@ -31,6 +34,13 @@ import java.util.concurrent.TimeUnit
  * Frames are kept in memory. A screenshot is written to app-private storage on
  * request. Streaming is change-driven: the frame counter only advances when the
  * pixels change, and the capture loop runs at a low, configurable rate.
+ *
+ * Stability rules:
+ * - the foreground notification always uses the mediaProjection type declared
+ *   in the manifest (Android 14 throws SecurityException otherwise);
+ * - a failure is reported in [ScreenCaptureState.lastError] and stops the
+ *   service, but never crashes the app;
+ * - resources are released once, and the projection callback cannot re-enter.
  */
 class ScreenCaptureService : Service() {
     private var projection: MediaProjection? = null
@@ -38,27 +48,42 @@ class ScreenCaptureService : Service() {
     private var reader: ImageReader? = null
     private var thread: HandlerThread? = null
     private var worker: Handler? = null
+    private var lastEncodeAt = 0L
 
     @Volatile private var frameWidth = 0
     @Volatile private var frameHeight = 0
     @Volatile private var requestedQuality = 80
     @Volatile private var requestedScale = 1f
-    @Volatile private var pendingWaiters = mutableListOf<(ByteArray?) -> Unit>()
+    @Volatile private var released = false
+    private val pendingWaiters = mutableListOf<(ByteArray?) -> Unit>()
 
     private val projectionCallback = object : MediaProjection.Callback() {
         override fun onStop() {
-            release()
+            // The system (or the user) stopped the projection. Clean up without
+            // calling projection.stop() again, which would re-enter this callback.
+            Log.i(TAG, "MediaProjection stopped by the system")
+            release(alsoStopProjection = false)
             stopSelf()
         }
     }
 
     override fun onCreate() {
         super.onCreate()
-        showOngoingControlNotification(
-            NOTIFICATION_ID,
-            "OmniControl screen capture",
-            "Screen frames are available to the connected AI until you stop capture"
-        )
+        // The service is only started after the owner granted capture, so the
+        // mediaProjection type is valid here. If it is not, report and stop.
+        try {
+            showOngoingControlNotification(
+                NOTIFICATION_ID,
+                "OmniControl screen capture",
+                "Screen frames are available to the connected AI until you stop capture",
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            )
+        } catch (error: Exception) {
+            ScreenCaptureState.lastError =
+                "Android refused the capture foreground service: ${error.message ?: "SecurityException"}"
+            Log.e(TAG, "Cannot start capture foreground service", error)
+            stopSelf()
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -69,10 +94,32 @@ class ScreenCaptureService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_START -> {
+                if (released) {
+                    ScreenCaptureState.lastError = "Capture service was already released"
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
                 val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
                 val data = intent.getParcelableExtra<Intent>(EXTRA_DATA)
-                if (data == null) {
+                if (data == null || resultCode != Activity.RESULT_OK) {
                     ScreenCaptureState.lastError = "Screen-capture consent data is missing"
+                    Log.w(TAG, "ACTION_START without consent data (resultCode=$resultCode)")
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+                // Android 14 requires the typed foreground service before the
+                // projection is created.
+                try {
+                    showOngoingControlNotification(
+                        NOTIFICATION_ID,
+                        "OmniControl screen capture",
+                        "Screen frames are available to the connected AI until you stop capture",
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+                    )
+                } catch (error: Exception) {
+                    ScreenCaptureState.lastError =
+                        "Android refused the capture foreground service: ${error.message ?: "SecurityException"}"
+                    Log.e(TAG, "Cannot start capture foreground service", error)
                     stopSelf()
                     return START_NOT_STICKY
                 }
@@ -86,57 +133,62 @@ class ScreenCaptureService : Service() {
             ACTION_SET_QUALITY -> {
                 ScreenCaptureState.streamQuality = intent.getIntExtra(EXTRA_QUALITY, 80)
             }
+            else -> {
+                // START_STICKY restart with no intent: there is no consent token.
+                ScreenCaptureState.lastError = "Capture stopped; grant screen capture again to restart"
+                stopSelf()
+                return START_NOT_STICKY
+            }
         }
         return START_STICKY
     }
 
+    @Synchronized
     private fun startProjection(resultCode: Int, data: Intent) {
-        if (ScreenCaptureState.running) {
+        if (ScreenCaptureState.running || reader != null) {
             ScreenCaptureState.lastError = "Capture already running"
             return
         }
-        val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
+        if (manager == null) {
+            fail("Android did not provide the MediaProjection service")
+            return
+        }
         val metrics = screenMetrics()
         frameWidth = metrics.widthPixels
         frameHeight = metrics.heightPixels
         thread = HandlerThread("omnicontrol-capture").also { it.start() }
         worker = Handler(thread!!.looper)
-        try {
-            projection = manager.getMediaProjection(resultCode, data)
+        val active = try {
+            manager.getMediaProjection(resultCode, data)
         } catch (error: Exception) {
-            ScreenCaptureState.lastError = "MediaProjection refused: ${error.message}"
-            release()
-            stopSelf()
+            fail("MediaProjection refused: ${error.message ?: error.javaClass.simpleName}")
             return
         }
-        val active = projection ?: run {
-            ScreenCaptureState.lastError = "MediaProjection is null"
-            release()
-            stopSelf()
+        if (active == null) {
+            fail("MediaProjection is null; grant screen capture again")
             return
         }
-        active.registerCallback(projectionCallback, worker)
-        val imageReader = ImageReader.newInstance(frameWidth, frameHeight, PixelFormat.RGBA_8888, 2)
-        imageReader.setOnImageAvailableListener({ source ->
-            val image = runCatching { source.acquireLatestImage() }.getOrNull() ?: return@setOnImageAvailableListener
-            try {
-                val jpeg = encode(image)
-                if (jpeg != null) deliver(jpeg)
-            } finally {
-                runCatching { image.close() }
-            }
-        }, worker)
-        reader = imageReader
-        display = active.createVirtualDisplay(
-            "omnicontrol-screen",
-            frameWidth,
-            frameHeight,
-            metrics.densityDpi,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            imageReader.surface,
-            null,
-            worker
-        )
+        projection = active
+        try {
+            active.registerCallback(projectionCallback, worker)
+            val imageReader = ImageReader.newInstance(frameWidth, frameHeight, PixelFormat.RGBA_8888, 2)
+            imageReader.setOnImageAvailableListener({ source -> onImageAvailable(source) }, worker)
+            reader = imageReader
+            display = active.createVirtualDisplay(
+                "omnicontrol-screen",
+                frameWidth,
+                frameHeight,
+                metrics.densityDpi,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                imageReader.surface,
+                null,
+                worker
+            )
+        } catch (error: Exception) {
+            fail("Cannot start the virtual display: ${error.message ?: error.javaClass.simpleName}")
+            return
+        }
         ScreenCaptureState.running = true
         ScreenCaptureState.lastError = ""
         ScreenCaptureState.width = frameWidth
@@ -145,6 +197,14 @@ class ScreenCaptureService : Service() {
             requestFrame(quality, scale, timeoutMs)
         }
         ScreenCaptureState.stopRequest = { stopSelf() }
+        Log.i(TAG, "Capture started at ${frameWidth}x$frameHeight")
+    }
+
+    private fun fail(message: String) {
+        Log.e(TAG, message)
+        ScreenCaptureState.lastError = message
+        release()
+        stopSelf()
     }
 
     private fun screenMetrics(): DisplayMetrics {
@@ -152,6 +212,32 @@ class ScreenCaptureService : Service() {
         @Suppress("DEPRECATION")
         (getSystemService(WINDOW_SERVICE) as WindowManager).defaultDisplay.getRealMetrics(metrics)
         return metrics
+    }
+
+    /**
+     * Runs on the capture worker. Frames are only encoded when someone waits for
+     * one or when streaming is due, so an idle capture session does not burn CPU.
+     */
+    private fun onImageAvailable(source: ImageReader) {
+        val image = runCatching { source.acquireLatestImage() }.getOrNull() ?: return
+        try {
+            val waiting = synchronized(pendingWaiters) { pendingWaiters.size }
+            val streaming = ScreenCaptureState.streamFps > 0.0
+            val due = streaming && SystemClock.elapsedRealtime() - lastEncodeAt >= streamIntervalMs()
+            if (waiting == 0 && !due) return
+            val jpeg = encode(image) ?: return
+            lastEncodeAt = SystemClock.elapsedRealtime()
+            deliver(jpeg)
+        } catch (error: Exception) {
+            Log.w(TAG, "Frame encode failed: ${error.message}")
+        } finally {
+            runCatching { image.close() }
+        }
+    }
+
+    private fun streamIntervalMs(): Long {
+        val fps = ScreenCaptureState.streamFps.coerceIn(0.2, 2.0)
+        return (1000.0 / fps).toLong()
     }
 
     private fun encode(image: android.media.Image): ByteArray? = runCatching {
@@ -180,7 +266,7 @@ class ScreenCaptureService : Service() {
         bitmap.recycle()
         val bytes = out.toByteArray()
         if (bytes.isEmpty()) null else bytes
-    }.getOrNull()
+    }.onFailure { Log.w(TAG, "encode: ${it.message}") }.getOrNull()
 
     private fun deliver(jpeg: ByteArray) {
         val waiters = synchronized(pendingWaiters) {
@@ -188,49 +274,50 @@ class ScreenCaptureService : Service() {
             pendingWaiters.clear()
             copy
         }
-        waiters.forEach { it(jpeg) }
+        waiters.forEach { waiter -> runCatching { waiter(jpeg) } }
         ScreenCaptureState.lastError = ""
+        val hash = ScreenshotStore.sha256(jpeg)
+        ScreenCaptureState.latest = jpeg
+        ScreenCaptureState.latestAt = System.currentTimeMillis()
+        ScreenCaptureState.lastFrameHash = hash
         if (ScreenCaptureState.streamFps > 0.0) {
-            val hash = ScreenshotStore.sha256(jpeg)
-            ScreenCaptureState.latest = jpeg
-            ScreenCaptureState.latestAt = System.currentTimeMillis()
-            ScreenCaptureState.lastFrameHash = hash
             if (hash != ScreenCaptureState.streamedHash) {
                 ScreenCaptureState.streamedHash = hash
                 ScreenCaptureState.seq += 1
             }
         } else {
-            ScreenCaptureState.latest = jpeg
-            ScreenCaptureState.latestAt = System.currentTimeMillis()
-            ScreenCaptureState.lastFrameHash = ScreenshotStore.sha256(jpeg)
             ScreenCaptureState.seq += 1
         }
     }
 
     private fun requestFrame(quality: Int, scale: Float, timeoutMs: Long): ByteArray? {
         val handler = worker ?: return null
+        if (!ScreenCaptureState.running) return null
         requestedQuality = quality.coerceIn(20, 100)
         requestedScale = scale.coerceIn(0.1f, 1f)
         val latch = CountDownLatch(1)
         var result: ByteArray? = null
-        handler.post {
-            synchronized(pendingWaiters) {
-                pendingWaiters.add { bytes ->
-                    result = bytes
-                    latch.countDown()
-                }
-            }
-            if (pendingWaiters.size > 4) {
-                // Drop stale requests; the newest frame wins.
-                synchronized(pendingWaiters) {
-                    if (pendingWaiters.size > 4) {
-                        pendingWaiters.dropLast(1).forEach { it(null) }
-                        pendingWaiters.retainAll { it === pendingWaiters.last() }
-                    }
-                }
+        val waiter: (ByteArray?) -> Unit = { bytes ->
+            result = bytes
+            latch.countDown()
+        }
+        synchronized(pendingWaiters) {
+            pendingWaiters.add(waiter)
+            // Keep at most four requests; stale ones get null so their callers
+            // fail fast instead of waiting for the full timeout.
+            while (pendingWaiters.size > 4) {
+                val stale = pendingWaiters.removeAt(0)
+                if (stale !== waiter) stale(null)
             }
         }
-        if (!latch.await(timeoutMs.coerceIn(500L, 8000L), TimeUnit.MILLISECONDS)) return null
+        val timeout = timeoutMs.coerceIn(500L, 8000L)
+        if (!latch.await(timeout, TimeUnit.MILLISECONDS)) {
+            synchronized(pendingWaiters) { pendingWaiters.remove(waiter) }
+            // On a static screen MediaProjection sends no new frame. The last
+            // frame is still the current screen, so use it instead of failing.
+            if (ScreenCaptureState.running) return ScreenCaptureState.latest
+            return null
+        }
         return result
     }
 
@@ -258,12 +345,15 @@ class ScreenCaptureService : Service() {
         worker?.removeCallbacks(streamRunnable)
     }
 
-    private fun release() {
+    @Synchronized
+    private fun release(alsoStopProjection: Boolean = true) {
+        if (released) return
+        released = true
         runCatching { worker?.removeCallbacksAndMessages(null) }
         runCatching { display?.release() }
         runCatching { reader?.close() }
         runCatching { projection?.unregisterCallback(projectionCallback) }
-        runCatching { projection?.stop() }
+        if (alsoStopProjection) runCatching { projection?.stop() }
         display = null
         reader = null
         projection = null
@@ -271,13 +361,15 @@ class ScreenCaptureService : Service() {
         ScreenCaptureState.streamFps = 0.0
         ScreenCaptureState.captureRequest = null
         ScreenCaptureState.stopRequest = null
+        synchronized(pendingWaiters) {
+            pendingWaiters.toList().forEach { waiter -> runCatching { waiter(null) } }
+            pendingWaiters.clear()
+        }
         thread?.quitSafely()
         thread = null
         worker = null
-        synchronized(pendingWaiters) {
-            pendingWaiters.forEach { it(null) }
-            pendingWaiters.clear()
-        }
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+        Log.i(TAG, "Capture released")
     }
 
     override fun onDestroy() {
@@ -288,6 +380,7 @@ class ScreenCaptureService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     companion object {
+        private const val TAG = "OmniControlCapture"
         private const val NOTIFICATION_ID = 4103
         const val ACTION_START = "com.omnicontrol.capture.START"
         const val ACTION_STOP = "com.omnicontrol.capture.STOP"
@@ -305,20 +398,24 @@ class ScreenCaptureService : Service() {
                 .putExtra(EXTRA_DATA, data)
 
         fun stop(context: Context) {
-            runCatching {
-                context.startService(Intent(context, ScreenCaptureService::class.java).setAction(ACTION_STOP))
-            }
+            runCatching { context.stopService(Intent(context, ScreenCaptureService::class.java)) }
         }
 
         fun setStream(context: Context, fps: Double, quality: Int) {
+            // Never start the service just to change streaming settings; it
+            // needs a fresh consent token to run.
+            if (!ScreenCaptureState.running) return
+            val intent = Intent(context, ScreenCaptureService::class.java)
+                .setAction(ACTION_SET_STREAM)
+                .putExtra(EXTRA_FPS, fps)
+                .putExtra(EXTRA_QUALITY, quality)
             runCatching {
-                context.startService(
-                    Intent(context, ScreenCaptureService::class.java)
-                        .setAction(ACTION_SET_STREAM)
-                        .putExtra(EXTRA_FPS, fps)
-                        .putExtra(EXTRA_QUALITY, quality)
-                )
-            }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            }.onFailure { Log.w(TAG, "setStream failed: ${it.message}") }
         }
 
         fun capture(
@@ -328,9 +425,11 @@ class ScreenCaptureService : Service() {
             timeoutMs: Long = 4000L
         ): JSONObject {
             val request = ScreenCaptureState.captureRequest
-                ?: return JSONObject().put("ok", false).put("error", "Screen capture is not running. Ask the phone owner to grant screen capture in OmniControl.")
+                ?: return JSONObject().put("ok", false)
+                    .put("error", "Screen capture is not running. Ask the phone owner to grant screen capture in OmniControl.")
             val jpeg = request(quality, scale, timeoutMs)
-                ?: return JSONObject().put("ok", false).put("error", "No frame arrived from MediaProjection in time")
+                ?: return JSONObject().put("ok", false)
+                    .put("error", "No frame arrived from MediaProjection in time")
             val meta = context?.let {
                 ScreenshotStoreHolder.store(it).save(
                     jpeg,
@@ -378,8 +477,8 @@ object ScreenCaptureState {
     @Volatile var taskId: String = ""
     @Volatile var stepId: String = ""
 
-    var captureRequest: ((Int, Float, Long) -> ByteArray?)? = null
-    var stopRequest: (() -> Unit)? = null
+    @Volatile var captureRequest: ((Int, Float, Long) -> ByteArray?)? = null
+    @Volatile var stopRequest: (() -> Unit)? = null
 
     fun statusJson(): JSONObject = JSONObject()
         .put("running", running)
@@ -395,6 +494,7 @@ object ScreenCaptureState {
 }
 
 /** Small holder so the capture service can reuse one screenshot store. */
+@SuppressLint("StaticFieldLeak") // holds the application context, which lives for the process
 object ScreenshotStoreHolder {
     @Volatile private var instance: ScreenshotStore? = null
 

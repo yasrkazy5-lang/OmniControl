@@ -157,6 +157,116 @@ class TaskEngineTest {
     }
 
     @Test
+    fun `resume from a saved run keeps attempt history and skips completed steps`() {
+        val store = MemoryStore()
+        val engine = TaskEngine(store, sleeper = {}, clock = { 100L })
+        val saved = TaskRun(
+            definition = definition(step("s1"), step("s2"), step("s3"), step("s4")),
+            status = TaskStatus.CANCELLED,
+            currentIndex = 2,
+            completedSteps = 2,
+            attempts = 5,
+            startedAt = 10L
+        )
+        val ran = mutableListOf<String>()
+        val executor = object : StepExecutor {
+            override fun execute(step: TaskStep): StepOutcome {
+                ran.add(step.id)
+                return StepOutcome.success("ok")
+            }
+        }
+        val run = engine.run(saved.definition, executor, resumeFrom = saved)
+        assertEquals(listOf("s3", "s4"), ran)
+        assertEquals(TaskStatus.COMPLETED, run.status)
+        assertEquals(4, run.completedSteps)
+        assertEquals(100, run.progressPercent)
+        assertEquals(7, run.attempts)
+        assertEquals(10L, run.startedAt)
+    }
+
+    @Test
+    fun `resume after a failed step retries that step, not the finished ones`() {
+        val engine = TaskEngine(MemoryStore(), sleeper = {}, clock = { 0L })
+        val saved = TaskRun(
+            definition = definition(step("s1"), step("s2"), step("s3")),
+            status = TaskStatus.FAILED,
+            currentIndex = 1,
+            completedSteps = 1,
+            startedAt = 5L
+        )
+        val ran = mutableListOf<String>()
+        val executor = object : StepExecutor {
+            override fun execute(step: TaskStep): StepOutcome {
+                ran.add(step.id)
+                return StepOutcome.success("ok")
+            }
+        }
+        val run = engine.run(saved.definition, executor, resumeFrom = saved)
+        assertEquals(listOf("s2", "s3"), ran)
+        assertEquals(3, run.completedSteps)
+        assertEquals(100, run.progressPercent)
+    }
+
+    @Test
+    fun `a cancelled run reports progress for completed steps only`() {
+        val engine = TaskEngine(MemoryStore(), sleeper = {}, clock = { 0L })
+        var cancel = false
+        val executor = object : StepExecutor {
+            override fun execute(step: TaskStep): StepOutcome {
+                if (step.id == "s1") cancel = true
+                return StepOutcome.success("ok")
+            }
+        }
+        val run = engine.run(definition(step("s1"), step("s2"), step("s3")), executor, cancelled = { cancel })
+        assertEquals(TaskStatus.CANCELLED, run.status)
+        assertEquals(1, run.completedSteps)
+        assertEquals(33, run.progressPercent)
+    }
+
+    @Test
+    fun `an empty task completes without running a step`() {
+        val engine = TaskEngine(MemoryStore(), sleeper = {}, clock = { 0L })
+        val run = engine.run(TaskDefinition("empty", "Empty", emptyList()), object : StepExecutor {
+            override fun execute(step: TaskStep): StepOutcome = error("must not run")
+        })
+        assertEquals(TaskStatus.COMPLETED, run.status)
+        assertEquals(100, run.progressPercent)
+    }
+
+    @Test
+    fun `active tasks exclude completed cancelled and failed runs`() {
+        fun run(id: String, status: TaskStatus) = TaskRun(TaskDefinition(id, id, emptyList()), status = status)
+        val runs = listOf(
+            run("a", TaskStatus.RUNNING),
+            run("b", TaskStatus.PENDING),
+            run("c", TaskStatus.COMPLETED),
+            run("d", TaskStatus.CANCELLED),
+            run("e", TaskStatus.FAILED)
+        )
+        assertEquals(2, TaskLifecycle.activeCount(runs))
+        assertFalse(TaskLifecycle.isActive(TaskStatus.COMPLETED))
+        assertFalse(TaskLifecycle.isActive(TaskStatus.CANCELLED))
+        assertFalse(TaskLifecycle.isActive(TaskStatus.FAILED))
+    }
+
+    @Test
+    fun `a stale running task becomes resumable while history is untouched`() {
+        val stale = TaskRun(
+            definition = definition(step("s1"), step("s2")),
+            status = TaskStatus.RUNNING,
+            currentIndex = 1,
+            completedSteps = 1
+        )
+        assertTrue(TaskLifecycle.markInterrupted(stale, now = 99L))
+        assertEquals(TaskStatus.PENDING, stale.status)
+        assertEquals(99L, stale.updatedAt)
+        assertEquals(1, stale.completedSteps)
+        val done = TaskRun(definition(step("s1")), status = TaskStatus.COMPLETED)
+        assertFalse(TaskLifecycle.markInterrupted(done, now = 99L))
+        assertEquals(TaskStatus.COMPLETED, done.status)
+    }
+
+    @Test
     fun `recovery planner gives up at the retry limit`() {
         val plan = RecoveryPlanner.plan(FailureKind.ELEMENT_NOT_FOUND, attempt = 2, maxRetries = 1)
         assertTrue(plan.giveUp)

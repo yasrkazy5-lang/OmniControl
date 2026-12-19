@@ -60,4 +60,39 @@ class GesturesTest {
         assertTrue(Gestures.isTapDistance(0.5f, 0.5f, 0.51f, 0.505f))
         assertFalse(Gestures.isTapDistance(0.2f, 0.2f, 0.8f, 0.8f))
     }
+
+    @Test
+    fun `out of range input is clamped to the screen`() {
+        val pixels = Gestures.toPixels(1.4f, -0.2f, 2f, -3f, 1000, 2000)
+        assertEquals(1000f, pixels[0], 0.01f)
+        assertEquals(0f, pixels[1], 0.01f)
+        assertEquals(1000f, pixels[2], 0.01f)
+        assertEquals(0f, pixels[3], 0.01f)
+    }
+
+    @Test
+    fun `every scroll gesture has a real length`() {
+        Gestures.directions.forEach { direction ->
+            val p = Gestures.scrollPath(direction, 0.6)!!
+            // Coordinates here are normalised, so a real move is a large fraction of the axis.
+            assertTrue("$direction", Gestures.pathLength(p[0], p[1], p[2], p[3]) > 0.1)
+        }
+    }
+
+    @Test
+    fun `scroll amounts change the distance but stay on screen`() {
+        val small = Gestures.scrollPath("DOWN", 0.1)!!
+        val large = Gestures.scrollPath("DOWN", 1.0)!!
+        assertTrue(Gestures.pathLength(large[0], large[1], large[2], large[3]) >
+            Gestures.pathLength(small[0], small[1], small[2], small[3]))
+        assertTrue(large[1] <= 1f && large[3] >= 0f)
+    }
+
+    @Test
+    fun `swipe and long press durations never exceed the system limit`() {
+        assertEquals(Gestures.MAX_DURATION_MS, Gestures.duration(10_000L, Gestures.DEFAULT_SWIPE_MS))
+        // A non-positive request falls back to the caller's default, clamped.
+        assertEquals(Gestures.LONG_PRESS_MS, Gestures.duration(-5L, Gestures.LONG_PRESS_MS))
+        assertEquals(Gestures.MIN_DURATION_MS, Gestures.duration(1L, Gestures.LONG_PRESS_MS))
+    }
 }

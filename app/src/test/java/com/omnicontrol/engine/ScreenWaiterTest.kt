@@ -57,4 +57,65 @@ class ScreenWaiterTest {
         }
         assertTrue(result.satisfied)
     }
+
+    @Test
+    fun `detects changed text in the same element`() {
+        val before = ScreenSnapshot(1080, 2400, "app", elements = listOf(UiElement(id = "1", text = "10%")))
+        val after = ScreenSnapshot(1080, 2400, "app", elements = listOf(UiElement(id = "1", text = "20%")))
+        val result = waiter.awaitChange(before, timeoutMs = 1000) { after }
+        assertTrue(result.satisfied)
+        assertEquals("screen changed", result.reason)
+    }
+
+    @Test
+    fun `detects a switch to another app even with identical elements`() {
+        val before = ScreenSnapshot(1080, 2400, "app.one", elements = listOf(UiElement(id = "1", text = "Home")))
+        val after = ScreenSnapshot(1080, 2400, "app.two", elements = listOf(UiElement(id = "1", text = "Home")))
+        val result = waiter.awaitChange(before, timeoutMs = 1000) { after }
+        assertTrue(result.satisfied)
+        assertTrue(ScreenDiff.compare(before, after).packageChanged)
+    }
+
+    @Test
+    fun `reports a change from an accessibility event when the tree is identical`() {
+        val before = screen("Video")
+        var token = 0L
+        var polls = 0
+        val result = waiter.awaitChange(
+            before,
+            timeoutMs = 1000,
+            changedSignal = { token == 1L }
+        ) {
+            polls++
+            if (polls == 2) token = 1L
+            before
+        }
+        assertTrue(result.satisfied)
+        assertTrue(result.changedBySignal)
+        assertFalse(ScreenDiff.compare(before, result.snapshot).changed)
+    }
+
+    @Test
+    fun `a cancelled wait returns at once without a timeout`() {
+        val before = screen("Home")
+        var polls = 0
+        val result = waiter.awaitChange(
+            before,
+            timeoutMs = 5000,
+            cancelled = { polls >= 1 }
+        ) {
+            polls++
+            before
+        }
+        assertFalse(result.satisfied)
+        assertEquals("cancelled", result.reason)
+        assertTrue(now < 5000)
+    }
+
+    @Test
+    fun `element wait can be cancelled`() {
+        val result = waiter.awaitElement("Never", timeoutMs = 5000, cancelled = { true }) { screen("Other") }
+        assertFalse(result.satisfied)
+        assertEquals("cancelled", result.reason)
+    }
 }

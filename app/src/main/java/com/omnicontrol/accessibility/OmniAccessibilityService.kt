@@ -23,12 +23,13 @@ import com.omnicontrol.engine.WindowInfo
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 class OmniAccessibilityService : AccessibilityService() {
     private val mainHandler = Handler(Looper.getMainLooper())
 
     /** Increments on every window/content change the service observes. */
-    @Volatile private var changeToken: Long = 0L
+    private val changeCounter = AtomicLong(0L)
     @Volatile private var lastEventAt: Long = 0L
     @Volatile private var lastEventPackage: String = ""
 
@@ -40,7 +41,7 @@ class OmniAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         // Events only mark that the screen changed. Element data is read on demand.
         event ?: return
-        changeToken++
+        changeCounter.incrementAndGet()
         lastEventAt = SystemClock.uptimeMillis()
         event.packageName?.toString()?.let { if (it.isNotBlank()) lastEventPackage = it }
     }
@@ -52,7 +53,7 @@ class OmniAccessibilityService : AccessibilityService() {
         super.onDestroy()
     }
 
-    internal fun changeToken(): Long = changeToken
+    internal fun changeToken(): Long = changeCounter.get()
     internal fun lastEventAtMs(): Long = lastEventAt
     internal fun lastEventPackageName(): String = lastEventPackage
 
@@ -244,6 +245,12 @@ class OmniAccessibilityService : AccessibilityService() {
         durationMs: Long,
         callback: (Boolean) -> Unit
     ) {
+        // A zero-length path is not a swipe; report it instead of dispatching a
+        // gesture the system may cancel.
+        if (Gestures.isTapDistance(startX, startY, endX, endY)) {
+            callback(false)
+            return
+        }
         val path = Path().apply {
             moveTo(startX, startY)
             lineTo(endX, endY)
@@ -398,6 +405,8 @@ class OmniAccessibilityService : AccessibilityService() {
     }
 
     companion object {
-        private const val DOUBLE_TAP_GAP_MS = 90L
+        // Android recognises a double tap only when the second tap follows
+        // quickly. 120ms stays inside the platform's double-tap window.
+        private const val DOUBLE_TAP_GAP_MS = 120L
     }
 }

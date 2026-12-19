@@ -190,6 +190,31 @@ data class TaskRun(
     }
 }
 
+/**
+ * Lifecycle rules shared by the task manager, device status and tests.
+ *
+ * A task is "active" only while it is pending or running. Completed, failed and
+ * cancelled tasks are history and must not be counted as active work.
+ */
+object TaskLifecycle {
+    fun isActive(status: TaskStatus): Boolean =
+        status == TaskStatus.PENDING || status == TaskStatus.RUNNING
+
+    fun activeCount(runs: Iterable<TaskRun>): Int = runs.count { isActive(it.status) }
+
+    /**
+     * A task saved as running while no thread owns it was interrupted by an app
+     * restart. Mark it pending so it can be resumed and is not reported active.
+     */
+    fun markInterrupted(run: TaskRun, now: Long): Boolean {
+        if (run.status != TaskStatus.RUNNING && run.status != TaskStatus.PENDING) return false
+        run.status = TaskStatus.PENDING
+        run.lastMessage = "interrupted; resume continues from step ${run.currentIndex + 1}"
+        run.updatedAt = now
+        return true
+    }
+}
+
 class TaskEngine(
     private val store: TaskStateStore,
     private val sleeper: (Long) -> Unit = { Thread.sleep(it) },
@@ -200,19 +225,28 @@ class TaskEngine(
         executor: StepExecutor,
         cancelled: () -> Boolean = { false },
         onUpdate: (TaskRun) -> Unit = {},
-        startAt: Int = 0
+        startAt: Int = 0,
+        resumeFrom: TaskRun? = null
     ): TaskRun {
-        val start = startAt.coerceIn(0, definition.steps.size)
+        // Resuming never repeats completed steps: start at the first unfinished
+        // step, keeping the attempt count and start time of the saved run.
+        val completed = resumeFrom?.completedSteps?.coerceIn(0, definition.steps.size)
+        val start = maxOf(startAt.coerceIn(0, definition.steps.size), completed ?: 0)
         val run = TaskRun(
             definition = definition,
             status = TaskStatus.RUNNING,
             currentIndex = start,
             completedSteps = start,
-            startedAt = clock(),
+            attempts = resumeFrom?.attempts ?: 0,
+            startedAt = resumeFrom?.startedAt?.takeIf { it > 0L } ?: clock(),
             updatedAt = clock()
         )
         store.save(run)
         onUpdate(run)
+
+        if (definition.steps.isEmpty() || start >= definition.steps.size) {
+            return finish(run, TaskStatus.COMPLETED, "task completed", onUpdate)
+        }
 
         definition.steps.drop(start).forEachIndexed { offset, step ->
             val index = start + offset

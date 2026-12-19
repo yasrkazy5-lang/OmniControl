@@ -41,9 +41,19 @@ class AndroidStepExecutor(private val context: Context) : StepExecutor {
         val needsBefore = effective.expectElement != null || effective.expectText != null ||
             effective.expectChange || step.kind == "wait_change" || step.kind == "wait_element"
         val before: ScreenSnapshot? = if (needsBefore) AccessibilityController.snapshot() else null
+        val tokenBefore = AccessibilityController.changeToken()
 
         val outcome = perform(step)
-        if (!outcome.ok || !needsBefore) return outcome
+        if (!outcome.ok) return outcome
+        if (!needsBefore) {
+            // A dispatched gesture is not proof of an effect. Report what the
+            // accessibility tree observed, without failing the step.
+            if (step.kind in gestureKinds) {
+                val changed = AccessibilityController.awaitScreenChange(tokenBefore, 700L)
+                return outcome.copy(screenChanged = changed)
+            }
+            return outcome
+        }
 
         val after = awaitVerified(effective, before)
         val verification = StepVerifier.verify(effective, before, after)
@@ -54,6 +64,8 @@ class AndroidStepExecutor(private val context: Context) : StepExecutor {
             data = verification?.data ?: outcome.data
         )
     }
+
+    private val gestureKinds = setOf("tap", "tap_element", "long_press", "double_tap", "swipe", "scroll")
 
     private fun awaitVerified(step: TaskStep, before: ScreenSnapshot?): ScreenSnapshot? {
         val timeout = step.timeoutMs
