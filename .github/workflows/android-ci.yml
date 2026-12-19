@@ -55,7 +55,12 @@ jobs:
         with:
           gradle-version: '8.9'
       - name: Test local MCP protocol (discovery, tools, headers)
-        run: gradle --no-daemon :app:testDebugUnitTest
+        run: |
+          # Retry once: dependency downloads can fail with HTTP 429 from Maven Central.
+          if gradle --no-daemon :app:testDebugUnitTest; then exit 0; fi
+          echo "First attempt failed. Waiting before one retry."
+          sleep 30
+          gradle --no-daemon :app:testDebugUnitTest
       - name: Build debug APK
         run: gradle --no-daemon :app:assembleDebug
       - name: Compute APK checksum
