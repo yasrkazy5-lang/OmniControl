@@ -87,3 +87,9 @@
 6. من ChatGPT استدعِ `omnicontrol_screen_snapshot` ثم `omnicontrol_capture_status` ثم `omnicontrol_screenshot`.
 7. جرّب `omnicontrol_task_start` بمهمة صغيرة، ثم اختبر `omnicontrol_task_cancel` و`omnicontrol_emergency_stop`.
 8. إن ظهر خطأ، أرسل `adb logcat | grep -i omnicontrol` وسأشخّصه.
+
+## 7. نتائج CI بعد الرفع
+
+- كوميت الميزات: `77f2fbe`.
+- تشغيلان لـ **Android CI** على الكوميت نفسه، وكلاهما **نجح**: run `50534186233` و run `50534180360` (يشمل فحص Worker، اختبارات OAuth/E2E على staging محلي، اختبارات JVM، وبناء APK).
+- تم تنزيل APK من رابط الإصدار العام والتحقق من أن SHA-256 مطابق.
