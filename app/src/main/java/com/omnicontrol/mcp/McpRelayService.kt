@@ -415,11 +415,22 @@ class McpRelayService : Service() {
         val body = packet.optString("body")
         if (requestId.isBlank()) return
         forwardPool.execute {
-            val request = Request.Builder()
+            val builder = Request.Builder()
                 .url(LOCAL_MCP_URL)
                 .header("Authorization", "Bearer $token")
-                .post(body.toRequestBody(JSON_MEDIA_TYPE))
-                .build()
+            // MCP 2026-07-28 mirrors method and version into HTTP headers and
+            // requires the server to validate them against the body. The relay
+            // forwards them; keep them so the local server can validate.
+            val forwarded = packet.optJSONObject("headers")
+            if (forwarded != null) {
+                for (name in MCP_FORWARDED_HEADERS) {
+                    val value = forwarded.optString(name, "")
+                    if (value.isNotBlank() && value.length <= 1024 && value.none { it == '\r' || it == '\n' }) {
+                        builder.header(name, value)
+                    }
+                }
+            }
+            val request = builder.post(body.toRequestBody(JSON_MEDIA_TYPE)).build()
             val response = runCatching {
                 apiClient.newCall(request).execute().use { httpResponse ->
                     JSONObject()
@@ -522,6 +533,13 @@ class McpRelayService : Service() {
         private const val LOCAL_MCP_URL = "http://127.0.0.1:8765/mcp"
         private const val AUTH_REQUEST_TTL_MS = 5 * 60 * 1000L
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        private val MCP_FORWARDED_HEADERS = listOf(
+            "mcp-protocol-version",
+            "mcp-method",
+            "mcp-name",
+            "accept",
+            "content-type"
+        )
 
         // Convenience entry points used by the activity and notification actions.
         fun requestRefresh(context: Context) {

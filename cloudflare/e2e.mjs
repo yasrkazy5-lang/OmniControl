@@ -103,10 +103,31 @@ class FakeDevice {
           id = rpc.id;
           method = rpc.method;
         } catch {}
-        const body = JSON.stringify({
-          jsonrpc: "2.0", id,
-          result: { echoDeviceId: this.id, method, protocolVersion: "2024-11-05" }
-        });
+        this.lastMcpHeaders = packet.headers || {};
+        let result = { echoDeviceId: this.id, method, protocolVersion: "2024-11-05" };
+        // Answer modern discovery exactly like the fixed Android server does
+        // when the client sends MCP 2026-07-28 headers.
+        if (method === "server/discover" && this.lastMcpHeaders["mcp-method"] === "server/discover") {
+          result = {
+            resultType: "complete",
+            supportedVersions: ["2026-07-28"],
+            capabilities: { tools: { listChanged: false } },
+            _meta: { "io.modelcontextprotocol/serverInfo": { name: "OmniControl", version: "0.2.0" } },
+            ttlMs: 0,
+            cacheScope: "private"
+          };
+        } else if (method === "tools/list" && this.lastMcpHeaders["mcp-method"] === "tools/list") {
+          result = {
+            resultType: "complete",
+            tools: [
+              { name: "omnicontrol_device_status", description: "Device status", inputSchema: { type: "object", additionalProperties: false } },
+              { name: "omnicontrol_read_screen", description: "Read screen", inputSchema: { type: "object", additionalProperties: false } }
+            ],
+            ttlMs: 0,
+            cacheScope: "private"
+          };
+        }
+        const body = JSON.stringify({ jsonrpc: "2.0", id, result });
         this.socket.send(JSON.stringify({ type: "response", id: packet.id, status: 200, body }));
       }
     });
@@ -166,8 +187,23 @@ async function exchangeCode(deviceId, form) {
     body: new URLSearchParams(form), headers: { "content-type": "application/x-www-form-urlencoded" }
   });
 }
-async function mcpCall(deviceId, accessToken, rpc = { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05" } }) {
-  return http("POST", "/mcp/" + deviceId, { token: accessToken, body: rpc });
+async function mcpCall(deviceId, accessToken, rpc = { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05" } }, headers = {}) {
+  return http("POST", "/mcp/" + deviceId, { token: accessToken, body: rpc, headers });
+}
+function modernRpc(id, method, params = {}) {
+  return {
+    jsonrpc: "2.0",
+    id,
+    method,
+    params: {
+      ...params,
+      _meta: {
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientInfo": { name: "ChatGPT-E2E", version: "1.0.0" },
+        "io.modelcontextprotocol/clientCapabilities": {}
+      }
+    }
+  };
 }
 
 async function run() {
@@ -443,6 +479,51 @@ async function run() {
     assert.equal(authMeta.status, 200);
     assert.equal(authMeta.json.issuer, BASE_URL + "/oauth/" + deviceId);
     assert.equal(authMeta.json.code_challenge_methods_supported.includes("S256"), true);
+  });
+
+  // New OAuth grant for the modern-protocol checks, because step 14 revoked
+  // every token previously issued to device A.
+  let modernToken = "";
+  await step("16. modern MCP discovery is relayed with MCP headers intact", async () => {
+    const flow = await startAuthorize(deviceId, clientId, { state: "modern-discovery" });
+    await waitFor(() => device.authRequests().find((r) => r.id === flow.requestId), { label: "modern auth request" });
+    const decided = await device.device("/approve", { method: "POST", body: { request_id: flow.requestId, decision: "approve" } });
+    assert.equal(decided.status, 200, decided.text);
+    const final = await pollUntilDecided(flow.consentUrl, flow.requestId);
+    const code = new URL(final.redirect_to).searchParams.get("code");
+    const token = await exchangeCode(deviceId, { grant_type: "authorization_code", code, client_id: clientId, redirect_uri: REDIRECT_URI, code_verifier: VERIFIER });
+    assert.equal(token.status, 200, token.text);
+    modernToken = token.json.access_token;
+
+    const headers = {
+      "MCP-Protocol-Version": "2026-07-28",
+      "Mcp-Method": "server/discover",
+      "Accept": "application/json, text/event-stream"
+    };
+    const response = await mcpCall(deviceId, modernToken, modernRpc(16, "server/discover"), headers);
+    assert.equal(response.status, 200, response.text);
+    assert.equal(response.json.result.resultType, "complete");
+    assert.ok(response.json.result.supportedVersions.includes("2026-07-28"));
+    assert.equal(response.json.result.tools, undefined);
+    assert.equal(response.json.result.capabilities.tools.listChanged, false);
+    assert.equal(response.json.result._meta["io.modelcontextprotocol/serverInfo"].name, "OmniControl");
+    assert.equal(device.lastMcpHeaders["mcp-method"], "server/discover");
+    assert.equal(device.lastMcpHeaders["mcp-protocol-version"], "2026-07-28");
+    assert.match(device.lastMcpHeaders["accept"], /text\/event-stream/);
+  });
+
+  await step("17. modern tools/list returns tool schemas after discovery", async () => {
+    const headers = { "MCP-Protocol-Version": "2026-07-28", "Mcp-Method": "tools/list", "Accept": "application/json, text/event-stream" };
+    const response = await mcpCall(deviceId, modernToken, modernRpc(17, "tools/list"), headers);
+    assert.equal(response.status, 200, response.text);
+    assert.equal(response.json.result.resultType, "complete");
+    assert.ok(Array.isArray(response.json.result.tools));
+    assert.equal(response.json.result.tools.length, 2);
+    assert.equal(response.json.result.tools[0].name, "omnicontrol_device_status");
+    assert.ok(response.json.result.tools.every((tool) => tool.inputSchema && tool.inputSchema.type === "object"));
+    assert.equal(response.json.result.ttlMs, 0);
+    assert.equal(response.json.result.cacheScope, "private");
+    assert.equal(device.lastMcpHeaders["mcp-method"], "tools/list");
   });
 
   device.close();

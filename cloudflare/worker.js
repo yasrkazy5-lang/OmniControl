@@ -637,6 +637,14 @@ export class DeviceRelay {
     if (!activeSocket) return json({ error: "Android device is offline" }, 503);
     const body = await request.text();
     if (encoder.encode(body).byteLength > MAX_BODY_BYTES) return json({ error: "Request body too large" }, 413);
+    // MCP 2026-07-28 mirrors method and protocol version into headers and the
+    // server must validate them against the body. The Android local server
+    // sits behind this relay, so forward the standard MCP headers unchanged.
+    const headers = {};
+    for (const name of ["mcp-protocol-version", "mcp-method", "mcp-name", "accept", "content-type"]) {
+      const value = request.headers.get(name);
+      if (value) headers[name] = value;
+    }
     const requestId = crypto.randomUUID();
     return await new Promise((resolve) => {
       const timeout = setTimeout(() => {
@@ -645,7 +653,7 @@ export class DeviceRelay {
       }, REQUEST_TIMEOUT_MS);
       this.pending.set(requestId, { resolve, timeout });
       try {
-        activeSocket.send(JSON.stringify({ type: "request", id: requestId, body }));
+        activeSocket.send(JSON.stringify({ type: "request", id: requestId, body, headers }));
       } catch {
         clearTimeout(timeout);
         this.pending.delete(requestId);

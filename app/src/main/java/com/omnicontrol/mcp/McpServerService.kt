@@ -100,42 +100,34 @@ class McpServerService : Service() {
                 return json(Response.Status.BAD_REQUEST, errorJson(null, -32700, "Parse error"))
             }
 
-            val id = request.opt("id")
             val method = request.optString("method")
             val params = request.optJSONObject("params") ?: JSONObject()
-            val requestedProtocolVersion = params.optString("protocolVersion", "2024-11-05")
 
-            val response = when (method) {
-                "server/discover" -> result(id, JSONObject().put("tools", buildTools()))
-                "initialize" -> {
-                    val clientName = params.optJSONObject("clientInfo")
-                        ?.optString("name")
-                        ?.takeIf { it.isNotBlank() }
-                        ?: "AI"
-                    this@McpServerService.getSharedPreferences("mcp_client", MODE_PRIVATE)
-                        .edit().putString("name", clientName.take(48)).apply()
-                    OverlayCommandBus.publishClientIdentity(this@McpServerService, clientName)
-                    JSONObject()
-                        .put("jsonrpc", "2.0")
-                        .put("id", id)
-                        .put("result", JSONObject()
-                            .put("protocolVersion", requestedProtocolVersion)
-                            .put("capabilities", JSONObject().put("tools", JSONObject()))
-                            .put("serverInfo", JSONObject().put("name", "OmniControl").put("version", "0.1.0")))
-                }
-                "notifications/initialized" -> return newFixedLengthResponse(
-                    Response.Status.ACCEPTED, "application/json", ""
-                )
-                "ping" -> result(id, JSONObject())
-                "tools/list" -> result(id, JSONObject().put("tools", buildTools()))
-                "tools/call" -> handleToolCall(id, params)
-                else -> errorJson(id, -32601, "Method not found")
+            if (method == "initialize") {
+                val clientName = params.optJSONObject("clientInfo")
+                    ?.optString("name")
+                    ?.takeIf { it.isNotBlank() }
+                    ?: "AI"
+                this@McpServerService.getSharedPreferences("mcp_client", MODE_PRIVATE)
+                    .edit().putString("name", clientName.take(48)).apply()
+                OverlayCommandBus.publishClientIdentity(this@McpServerService, clientName)
             }
 
-            if (id == null && method.startsWith("notifications/")) {
+            // Dual-era MCP: modern 2026-07-28 requests (server/discover) and
+            // legacy initialize-based clients both use this endpoint.
+            val reply = McpProtocol.dispatch(
+                request = request,
+                headerVersion = session.headers["mcp-protocol-version"],
+                headerMethod = session.headers["mcp-method"],
+                headerName = session.headers["mcp-name"],
+                tools = buildTools()
+            ) { name, callParams, callId -> handleToolCall(callId, callParams) }
+
+            if (reply.status == 202 || reply.body == null) {
                 return newFixedLengthResponse(Response.Status.ACCEPTED, "application/json", "")
             }
-            return json(Response.Status.OK, response)
+            val status = Response.Status.lookup(reply.status) ?: Response.Status.BAD_REQUEST
+            return json(status, reply.body)
         }
 
         private fun buildTools(): JSONArray {
@@ -371,17 +363,10 @@ class McpServerService : Service() {
         }
 
         private fun toolResult(id: Any?, text: String): JSONObject =
-            result(id, JSONObject()
-                .put("content", JSONArray().put(JSONObject().put("type", "text").put("text", text)))
-                .put("isError", false))
+            McpProtocol.toolResult(id, text, isError = false)
 
         private fun toolError(id: Any?, message: String): JSONObject =
-            result(id, JSONObject()
-                .put("content", JSONArray().put(JSONObject().put("type", "text").put("text", message)))
-                .put("isError", true))
-
-        private fun result(id: Any?, value: JSONObject): JSONObject =
-            JSONObject().put("jsonrpc", "2.0").put("id", id).put("result", value)
+            McpProtocol.toolResult(id, message, isError = true)
 
         private fun errorJson(id: Any?, code: Int, message: String): JSONObject =
             JSONObject().put("jsonrpc", "2.0").put("id", id)
