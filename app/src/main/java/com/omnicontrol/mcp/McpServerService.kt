@@ -11,6 +11,10 @@ import com.omnicontrol.capture.ScreenCaptureService
 import com.omnicontrol.capture.ScreenCaptureState
 import com.omnicontrol.capture.ScreenshotStore
 import com.omnicontrol.capture.ScreenshotStoreHolder
+import com.omnicontrol.diagnostics.ActivityOutcome
+import com.omnicontrol.diagnostics.ActivityRedaction
+import com.omnicontrol.diagnostics.Diagnostics
+import com.omnicontrol.engine.ActionPreviewBuilder
 import com.omnicontrol.engine.Gestures
 import com.omnicontrol.engine.ScreenDiff
 import com.omnicontrol.engine.ScreenSnapshot
@@ -40,11 +44,13 @@ class McpServerService : Service() {
     private val startedAt = System.currentTimeMillis()
 
     @Volatile private var lastRequestAt = 0L
+    @Volatile private var samplesSincePersist = 0
 
     override fun onCreate() {
         super.onCreate()
         instance = this
-        tasks = TaskManager(applicationContext)
+        tasks = TaskRuntime.get(applicationContext)
+        Diagnostics.activityLog(applicationContext)
         showOngoingControlNotification(4101, "OmniControl MCP active", "Secure local MCP connection is running")
         startServer()
     }
@@ -72,6 +78,7 @@ class McpServerService : Service() {
     }
 
     override fun onDestroy() {
+        Diagnostics.persistPerformance()
         if (instance === this) instance = null
         server?.stop()
         server = null
@@ -168,13 +175,56 @@ class McpServerService : Service() {
         private fun handleToolCall(id: Any?, params: JSONObject): JSONObject {
             val name = params.optString("name")
             val args = params.optJSONObject("arguments") ?: JSONObject()
-            if (name != "omnicontrol_device_status" && !ControlSafetyState.isEnabled(this@McpServerService)) {
+            if (name !in alwaysAllowedTools && !ControlSafetyState.isEnabled(this@McpServerService)) {
                 return toolError(id, "Emergency stop is active. Re-enable remote control in OmniControl before running actions.")
             }
-            return runCatching { route(id, name, args) }.getOrElse { error ->
-                toolError(id, "Tool '${name.ifBlank { "?" }}' failed: ${error.message ?: "unknown error"}")
+            val startedAtMs = System.currentTimeMillis()
+            val result = runCatching { route(id, name, args) }.getOrElse { error ->
+                toolError(id, "Tool '${name.ifBlank { "? " }}' failed: ${error.message ?: "unknown error"}")
+            }
+            logToolCall(name, args, result, System.currentTimeMillis() - startedAtMs)
+            return result
+        }
+
+        /**
+         * Records one real measurement plus a sanitized activity entry. A
+         * logging failure is swallowed: it must never break the tool call.
+         */
+        private fun logToolCall(name: String, args: JSONObject, result: JSONObject, elapsedMs: Long) {
+            runCatching {
+                val isError = result.has("error") ||
+                    result.optJSONObject("result")?.optBoolean("isError") == true
+                val message = result.optJSONObject("error")?.optString("message").orEmpty()
+                    .ifBlank {
+                        result.optJSONObject("result")
+                            ?.optJSONArray("content")
+                            ?.optJSONObject(0)
+                            ?.optString("text")
+                            .orEmpty()
+                    }
+                Diagnostics.record(
+                    context = this@McpServerService.applicationContext,
+                    operation = name.removePrefix("omnicontrol_").ifBlank { "unknown" },
+                    durationMs = elapsedMs,
+                    success = !isError,
+                    target = ActivityRedaction.safeTarget(name, args),
+                    outcome = if (isError) ActivityOutcome.FAILURE else ActivityOutcome.SUCCESS,
+                    detail = if (isError) ActivityRedaction.safeFailure(message) else "",
+                    taskId = args.optString("taskId")
+                )
+                samplesSincePersist++
+                if (samplesSincePersist >= 20) {
+                    Diagnostics.persistPerformance()
+                    samplesSincePersist = 0
+                }
             }
         }
+
+        private val alwaysAllowedTools = setOf(
+            "omnicontrol_device_status",
+            "omnicontrol_activity_log",
+            "omnicontrol_performance_report"
+        )
 
         private fun route(id: Any?, name: String, args: JSONObject): JSONObject = when (name) {
             "omnicontrol_read_screen" -> {
@@ -370,16 +420,74 @@ class McpServerService : Service() {
                     .put("counts", tasks.counts())
                     .toString())
             }
+            "omnicontrol_activity_log" -> {
+                val limit = args.optInt("limit", 100).coerceIn(1, 200)
+                val entries = JSONArray()
+                Diagnostics.activityLog(this@McpServerService).list(limit).forEach { entries.put(it.toJson()) }
+                toolResult(id, JSONObject()
+                    .put("entries", entries)
+                    .put("count", entries.length())
+                    .put("retention", "Last 500 entries. Typed text, passwords and message contents are never stored.")
+                    .toString())
+            }
+            "omnicontrol_performance_report" -> performanceReport(id)
             "omnicontrol_emergency_stop" -> {
                 val stopped = tasks.cancelAll()
                 ControlSafetyState.setEnabled(this@McpServerService, false)
                 OverlayCommandBus.publishStatus(this@McpServerService, "ERROR", "Emergency stop: all tasks cancelled")
+                runCatching {
+                    Diagnostics.log(this@McpServerService).record(
+                        action = "emergency_stop",
+                        durationMs = 0,
+                        target = "all tasks",
+                        outcome = ActivityOutcome.CANCELLED,
+                        detail = "Cancelled $stopped running task(s)"
+                    )
+                }
                 toolResult(id, "Emergency stop active. Cancelled $stopped running task(s). Remote control is off until the phone owner re-enables it.")
             }
             else -> errorJson(id, -32602, "Unknown tool")
         }
 
         // ------------------------------------------------------------- helpers
+
+        /** Real local measurements only; relay latency is explicitly unknown. */
+        private fun performanceReport(id: Any?): JSONObject {
+            val stats = Diagnostics.performance.stats()
+            val statsArray = JSONArray()
+            stats.forEach { stat ->
+                statsArray.put(JSONObject()
+                    .put("operation", stat.operation)
+                    .put("count", stat.count)
+                    .put("successes", stat.successes)
+                    .put("failures", stat.failures)
+                    .put("averageMs", stat.averageMs)
+                    .put("p50Ms", stat.p50Ms)
+                    .put("p95Ms", stat.p95Ms)
+                    .put("maxMs", stat.maxMs)
+                    .put("successRate", stat.successRate))
+            }
+            val slow = JSONArray()
+            Diagnostics.performance.slowOperations().forEach { slow.put(it.operation) }
+            val failing = JSONArray()
+            Diagnostics.performance.recurringFailures().forEach { failing.put(it.operation) }
+            val recommendations = JSONArray()
+            Diagnostics.performance.recommendations().forEach { item ->
+                recommendations.put(JSONObject()
+                    .put("severity", item.severity)
+                    .put("title", item.title)
+                    .put("detail", item.detail))
+            }
+            return toolResult(id, JSONObject()
+                .put("samples", Diagnostics.performance.size())
+                .put("operations", statsArray)
+                .put("slowOperations", slow)
+                .put("recurringFailures", failing)
+                .put("recommendations", recommendations)
+                .put("relayLatency", "not measured on the phone")
+                .put("note", "Durations cover local request handling from the loopback endpoint to the reply. Relay and network time are not included.")
+                .toString())
+        }
 
         private fun deviceStatus(): JSONObject = JSONObject()
             .put("deviceId", DeviceIdentity(this@McpServerService).deviceId)
@@ -633,6 +741,7 @@ class McpServerService : Service() {
             } catch (error: IllegalArgumentException) {
                 return toolError(id, error.message ?: "Invalid task")
             }
+            val preview = ActionPreviewBuilder.build(definition)
             val run = tasks.start(definition)
             return toolResult(id, JSONObject()
                 .put("ok", true)
@@ -640,6 +749,7 @@ class McpServerService : Service() {
                 .put("title", definition.title)
                 .put("totalSteps", definition.steps.size)
                 .put("status", run.status.name)
+                .put("preview", preview.toJson())
                 .put("message", "Task accepted. Poll omnicontrol_task_status with this taskId.")
                 .toString())
         }

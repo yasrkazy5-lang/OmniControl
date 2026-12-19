@@ -69,7 +69,7 @@ class McpToolCatalogTest {
     @Test
     fun `discovery advertises the new server version`() {
         val discover = McpProtocol.discoverResult()
-        assertEquals("0.3.0", discover.getJSONObject("_meta")
+        assertEquals(com.omnicontrol.OmniVersion.NAME, discover.getJSONObject("_meta")
             .getJSONObject("io.modelcontextprotocol/serverInfo").getString("version"))
         val toolsList = McpProtocol.toolsListResult(tools)
         assertEquals(tools.length(), toolsList.getJSONArray("tools").length())

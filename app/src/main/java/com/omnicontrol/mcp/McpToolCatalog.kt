@@ -228,6 +228,17 @@ object McpToolCatalog {
             "Lists tasks kept in durable storage with their status and progress.",
             obj()
         ))
+        // ---- diagnostics ----
+        tools.put(tool(
+            "omnicontrol_activity_log",
+            "Returns the newest local activity entries with action, timestamp, duration, target, outcome and failure reason. Typed text, passwords and message contents are never stored. Read-only.",
+            obj("limit" to prop("integer").put("minimum", 1).put("maximum", 200))
+        ))
+        tools.put(tool(
+            "omnicontrol_performance_report",
+            "Returns locally measured per-tool latency statistics, slow operations, recurring failures and safe recommendations. Relay and network latency are not measured on the phone. Read-only.",
+            obj()
+        ))
         tools.put(tool(
             "omnicontrol_emergency_stop",
             "Stops all running tasks and turns remote control off. The phone owner must re-enable control in the app.",

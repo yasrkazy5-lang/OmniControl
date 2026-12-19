@@ -132,7 +132,9 @@ data class TaskRun(
     var lastMessage: String = "",
     var lastFailure: FailureKind = FailureKind.NONE,
     var startedAt: Long = 0L,
-    var updatedAt: Long = 0L
+    var updatedAt: Long = 0L,
+    /** How many times a saved run was resumed. Bounds automatic recovery. */
+    var resumeCount: Int = 0
 ) {
     val progressPercent: Int
         get() = if (definition.steps.isEmpty()) 100
@@ -151,6 +153,7 @@ data class TaskRun(
         .put("lastFailure", lastFailure.name)
         .put("startedAt", startedAt)
         .put("updatedAt", updatedAt)
+        .put("resumeCount", resumeCount)
 
     fun summaryJson(): JSONObject = JSONObject()
         .put("taskId", definition.taskId)
@@ -169,6 +172,7 @@ data class TaskRun(
         .put("lastFailureReason", FailureText.describe(lastFailure))
         .put("startedAt", startedAt)
         .put("updatedAt", updatedAt)
+        .put("resumeCount", resumeCount)
 
     companion object {
         fun fromJson(json: JSONObject): TaskRun {
@@ -184,7 +188,8 @@ data class TaskRun(
                 lastFailure = runCatching { FailureKind.valueOf(json.optString("lastFailure", "NONE")) }
                     .getOrDefault(FailureKind.NONE),
                 startedAt = json.optLong("startedAt"),
-                updatedAt = json.optLong("updatedAt")
+                updatedAt = json.optLong("updatedAt"),
+                resumeCount = json.optInt("resumeCount")
             )
         }
     }

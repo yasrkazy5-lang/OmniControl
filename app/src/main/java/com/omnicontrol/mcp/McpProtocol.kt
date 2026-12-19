@@ -1,5 +1,6 @@
 package com.omnicontrol.mcp
 
+import com.omnicontrol.OmniVersion
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -17,7 +18,8 @@ import org.json.JSONObject
  */
 object McpProtocol {
     const val SERVER_NAME = "OmniControl"
-    const val SERVER_VERSION = "0.3.0"
+    /** Same value as the APK versionName; see OmniVersion. */
+    val SERVER_VERSION = OmniVersion.NAME
     const val MODERN_VERSION = "2026-07-28"
 
     val SUPPORTED_MODERN_VERSIONS = listOf(MODERN_VERSION)

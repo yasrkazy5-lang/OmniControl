@@ -2,6 +2,9 @@ package com.omnicontrol.mcp
 
 import android.content.Context
 import com.omnicontrol.capture.ScreenCaptureState
+import com.omnicontrol.diagnostics.ActivityOutcome
+import com.omnicontrol.diagnostics.Diagnostics
+import com.omnicontrol.engine.AutoRecoveryPolicy
 import com.omnicontrol.engine.TaskDefinition
 import com.omnicontrol.engine.TaskEngine
 import com.omnicontrol.engine.TaskLifecycle
@@ -10,6 +13,7 @@ import com.omnicontrol.engine.TaskStateStore
 import com.omnicontrol.engine.TaskStatus
 import com.omnicontrol.overlay.OverlayCommandBus
 import com.omnicontrol.security.ControlSafetyState
+import com.omnicontrol.security.SafetySettings
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -74,6 +78,9 @@ class TaskManager(private val context: Context) {
     /** Serialises start/resume/cancel decisions so two calls cannot race. */
     private val lifecycleLock = Any()
 
+    /** Guards automatic recovery so two service starts cannot resume the same task. */
+    private val recovering = java.util.concurrent.atomic.AtomicBoolean(false)
+
     init {
         // A run saved as running after a process restart has no thread. Mark it
         // interrupted so status is honest and resume can pick it up.
@@ -82,6 +89,9 @@ class TaskManager(private val context: Context) {
             store.list().forEach { saved ->
                 if (TaskLifecycle.markInterrupted(saved, now)) store.save(saved)
             }
+        }
+        runCatching {
+            if (SafetySettings(context).autoRecovery) recoverInterrupted()
         }
     }
 
@@ -108,6 +118,7 @@ class TaskManager(private val context: Context) {
         }
         val startAt = saved.completedSteps.coerceIn(0, saved.definition.steps.size)
         val cancelFlag = AtomicBoolean(false)
+        val resumeCount = saved.resumeCount + 1
         synchronized(lifecycleLock) {
             val live = cancels[taskId]
             if (live != null && !live.get()) {
@@ -123,7 +134,8 @@ class TaskManager(private val context: Context) {
                 attempts = saved.attempts,
                 lastMessage = "resuming from step ${startAt + 1}",
                 startedAt = saved.startedAt.takeIf { it > 0L } ?: now,
-                updatedAt = now
+                updatedAt = now,
+                resumeCount = resumeCount
             )
             active[taskId] = resumed
             store.save(resumed)
@@ -174,6 +186,39 @@ class TaskManager(private val context: Context) {
             if (run.status == TaskStatus.COMPLETED) "DONE" else "ERROR",
             "${run.progressPercent}% · ${run.lastMessage}"
         )
+        runCatching {
+            Diagnostics.log(context).record(
+                action = "task",
+                durationMs = (run.updatedAt - run.startedAt).coerceAtLeast(0),
+                target = run.definition.title.take(80),
+                outcome = when (run.status) {
+                    TaskStatus.COMPLETED -> ActivityOutcome.SUCCESS
+                    TaskStatus.CANCELLED -> ActivityOutcome.CANCELLED
+                    else -> ActivityOutcome.FAILURE
+                },
+                detail = run.lastMessage,
+                taskId = run.definition.taskId
+            )
+        }
+    }
+
+    /**
+     * Resumes tasks that a restart interrupted, one task at a time and only
+     * when [AutoRecoveryPolicy] says it is safe. Returns how many tasks started.
+     */
+    fun recoverInterrupted(maxResumes: Int = AutoRecoveryPolicy.MAX_RESUMES): Int {
+        if (!recovering.compareAndSet(false, true)) return 0
+        return try {
+            var started = 0
+            store.list().forEach { saved ->
+                if (AutoRecoveryPolicy.canAutoRecover(saved, maxResumes).eligible) {
+                    if (resume(saved.definition.taskId).optBoolean("ok")) started++
+                }
+            }
+            started
+        } finally {
+            recovering.set(false)
+        }
     }
 
     fun status(taskId: String?): JSONObject {
