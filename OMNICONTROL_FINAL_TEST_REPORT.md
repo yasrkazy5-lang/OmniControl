@@ -1,7 +1,8 @@
 # تقرير OmniControl النهائي: الاختبار والنسخة القابلة للتثبيت
 
 - الفرع: `feature/oauth21-cloudflare`
-- آخر Commit: `3b0a9d81aa67815c97ad81436242c81a73dfb971`
+- آخر Commit: `b45fb8f57519fb4267a0c42edae0449168705985`
+- Commit النسخة المختبرة للـAPK: `3b0a9d81aa67815c97ad81436242c81a73dfb971`
 - تاريخ التنفيذ: 2026-12-19
 - PR #6: مفتوح، لم يُدمج في `main`
 - Cloudflare Production: لم يُنشر عليه شيء
@@ -11,12 +12,16 @@
 ## 1. آخر Commit
 
 ```
+b45fb8f57519fb4267a0c42edae0449168705985  ci: survive Maven Central rate limits during dependency download
+5b5cd7443c3b2f68344578790078090e7f136337  docs: add final test report for 3b0a9d8 test build
 3b0a9d81aa67815c97ad81436242c81a73dfb971  build(cloudflare): use declarative Durable Object exports for deploy
 8005ab755e29f65cfe03779d640eeb32f041d712  docs: add OmniControl MCP discovery fix report
 3dc4e778625655f2fbc2d2222bba430dc588538c  fix(mcp): unblock loopback bridge and implement 2026-07-28 discovery
 ```
 
-تحققت من GitHub API أن هذا هو رأس الفرع على الخادم، وأن شجرة العمل المحلية نظيفة.
+الكوميتات `5b5cd74` و`b45fb8f` تغيّر التقرير وإعداد CI فقط، ولا تغيّر كود التطبيق. لذلك بنيت الـAPK مرة أخرى من `b45fb8f` فخرج بنفس البايتات ونفس SHA-256 تمامًا.
+
+تحققت من GitHub API أن `b45fb8f` هو رأس الفرع على الخادم، وأن شجرة العمل المحلية نظيفة.
 
 إصلاح MCP موجود في هذه النسخة:
 - `app/src/main/res/xml/network_security_config.xml` (السماح بـHTTP للـloopback فقط)
@@ -25,19 +30,40 @@
 - `McpServerService.kt` و`McpRelayService.kt` و`cloudflare/worker.js` (تمرير ترويسات MCP)
 - `app/src/test/java/com/omnicontrol/mcp/McpProtocolTest.kt` (12 اختبارًا)
 
-## 2. نتائج GitHub Actions لهذا الـCommit
+## 2. نتائج GitHub Actions
 
-| التشغيل | النوع | الحالة | Jobs |
-|---|---|---|---|
-| [50522745517](https://github.com/yasrkazy5-lang/OmniControl/actions/runs/50522745517) | push | **success** | `build` success (12/12 خطوة)، `backend` success (12/12) |
-| [50522749509](https://github.com/yasrkazy5-lang/OmniControl/actions/runs/50522749509) | pull_request | **success** | `backend` success، `build` success |
+| التشغيل | الكوميت | النوع | الحالة | Jobs |
+|---|---|---|---|---|
+| [50522745517](https://github.com/yasrkazy5-lang/OmniControl/actions/runs/50522745517) | `3b0a9d8` | push | **success** | `build` success (12/12)، `backend` success (12/12) |
+| [50522749509](https://github.com/yasrkazy5-lang/OmniControl/actions/runs/50522749509) | `3b0a9d8` | pull_request | **success** | `backend` success، `build` success |
+| [50523988981](https://github.com/yasrkazy5-lang/OmniControl/actions/runs/50523988981) | `5b5cd74` | push | **failure** | `backend` success، `build` **failure** في خطوة الاختبار |
+| [50523994035](https://github.com/yasrkazy5-lang/OmniControl/actions/runs/50523994035) | `5b5cd74` | pull_request | **success** | `backend` success، `build` success |
+| [50524444588](https://github.com/yasrkazy5-lang/OmniControl/actions/runs/50524444588) | `b45fb8f` | push | **success** | `build` success، `backend` success |
+| [50524448879](https://github.com/yasrkazy5-lang/OmniControl/actions/runs/50524448879) | `b45fb8f` | pull_request | **success** | `backend` success، `build` success |
 
-لم يكن هناك أي فشل، فلم يحتج أي إصلاح في هذه الخطوة.
-خطوة اختبارات MCP (`:app:testDebugUnitTest`) ضمن CI نجحت أيضًا.
+### الفشل الوحيد وتشخيصه
+
+التشغيل `50523988981` فشل في خطوة `Test local MCP protocol` برسالة:
+
+```
+Could not resolve junit:junit:4.13.2
+Could not GET 'https://repo.maven.apache.org/maven2/junit/junit/4.13.2/junit-4.13.2.pom'.
+Received status code 429 from server: Too Many Requests
+Could not resolve org.json:json:20240303
+BUILD FAILED in 36s
+```
+
+السبب خارجي: Maven Central رفض تنزيل التبعيات بسبب حد المعدل، لا خطأ في الكود. نفس الكوميت نجح في تشغيل PR، وهذا يؤكد أن العطل عابر.
+
+**الإصلاح الذي طبقته في `b45fb8f`:**
+- إضافة مرآة Maven Central (`maven-central.storage-download.googleapis.com`) كخيار احتياطي في `settings.gradle.kts` لِـ`pluginManagement` و`dependencyResolutionManagement`.
+- إعادة محاولة واحدة لخطوة الاختبار في CI بعد 30 ثانية.
+
+بعد الإصلاح، التشغيلان على `b45fb8f` نجحا كاملًا، وخطوة الاختبارات نفّذت 12 اختبارًا بلا فشل.
 
 ## 3. بناء APK جديد
 
-بنيت من الصفر (`clean` ثم بناء) من نفس الكوميت:
+بنيت من الصفر (`clean` ثم بناء) مرتين: من `3b0a9d8` ومن `b45fb8f`. الناتج متطابق بايتًا ببايت:
 
 ```
 gradle :app:clean :app:testDebugUnitTest :app:assembleDebug
@@ -66,7 +92,8 @@ BUILD SUCCESSFUL — 42 actionable tasks: 42 executed
 
 حمّلت الملف من الرابط المباشر بلا تسجيل دخول، وحجمه `10,147,173` بايت، وSHA-256 مطابق للقيمة أعلاه.
 
-- Artifact من CI لنفس الكوميت: id `17324130381` (اسمه `OmniControl-debug`، 9,727,982 بايت مضغوطًا، صفحة التنزيل: https://github.com/yasrkazy5-lang/OmniControl/actions/runs/50522745517/artifacts/17324130381). يحتاج تسجيل الدخول. الـAPK بداخله أُعيد بناؤه في CI، فـSHA الخاص به يختلف عن SHA الملف المحلي.
+- Artifact من CI على `b45fb8f`: id `17324476544` (اسمه `OmniControl-debug`، 9,727,988 بايت مضغوطًا، صفحة التنزيل: https://github.com/yasrkazy5-lang/OmniControl/actions/runs/50524444588/artifacts/17324476544). يحتاج تسجيل الدخول. الـAPK بداخله أُعيد بناؤه في CI، فـSHA الخاص به يختلف عن SHA الملف المحلي.
+- Artifact أقدم على `3b0a9d8`: id `17324130381`.
 
 ## 5. اختبار MCP الحقيقي على staging
 
@@ -181,8 +208,8 @@ tools/list:      {"mcp-protocol-version":"2026-07-28","mcp-method":"tools/list",
 
 ## 9. الخلاصة
 
-- الكود المطلوب مرفوع على `feature/oauth21-cloudflare` عند `3b0a9d8`.
-- CI نجح بالكامل على هذا الكوميت.
+- الكود المطلوب مرفوع على `feature/oauth21-cloudflare` عند `b45fb8f`.
+- CI نجح بالكامل على هذا الكوميت، بعد إصلاح فشل `429` في التشغيل السابق.
 - staging منشور ويعيد الاكتشاف ومخططات الأدوات والترويسات بشكل صحيح (17/17).
 - يوجد APK صالح للتثبيت برابط مباشر وSHA-256 موثّق.
 - يبقى اختبار واحد: تثبيت الـAPK على هاتفك وتجربة «تحديث الأدوات» في ChatGPT.
