@@ -2,10 +2,19 @@ package com.omnicontrol.accessibility
 
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import com.omnicontrol.engine.Gestures
+import com.omnicontrol.engine.ScreenSnapshot
+import com.omnicontrol.engine.TextEngine
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 
+/**
+ * Thread-safe entry point to the accessibility service.
+ *
+ * Every call is posted to the main thread and bounded by a timeout, so an
+ * unresponsive app never blocks the MCP server for long.
+ */
 object AccessibilityController {
     @Volatile private var service: OmniAccessibilityService? = null
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -20,66 +29,157 @@ object AccessibilityController {
 
     fun isConnected(): Boolean = service != null
 
-    fun tap(normalizedX: Double, normalizedY: Double, width: Int, height: Int): Boolean {
-        val active = service ?: return false
-        val latch = CountDownLatch(1)
-        val result = AtomicBoolean(false)
-        mainHandler.post {
-            active.dispatchTap(
-                (normalizedX.coerceIn(0.0, 1.0) * width).toFloat(),
-                (normalizedY.coerceIn(0.0, 1.0) * height).toFloat()
-            ) {
-                result.set(it)
-                latch.countDown()
-            }
-        }
-        return latch.await(3, TimeUnit.SECONDS) && result.get()
+    fun changeToken(): Long = service?.changeToken() ?: 0L
+
+    fun lastEventAgeMs(): Long {
+        val active = service ?: return Long.MAX_VALUE
+        val at = active.lastEventAtMs()
+        return if (at <= 0L) Long.MAX_VALUE else SystemClock.uptimeMillis() - at
     }
 
-    fun readScreen(): String {
-        val active = service ?: return "Accessibility service is not connected"
+    private fun <T> withService(timeoutMs: Long, fallback: T, block: (OmniAccessibilityService) -> T): T {
+        val active = service ?: return fallback
         val latch = CountDownLatch(1)
-        val result = arrayOf("Screen read timed out")
+        var result: T = fallback
         mainHandler.post {
-            result[0] = active.visibleScreenSnapshot()
+            result = runCatching { block(active) }.getOrDefault(fallback)
             latch.countDown()
         }
-        return if (latch.await(3, TimeUnit.SECONDS)) result[0] else "Screen read timed out"
+        return if (latch.await(timeoutMs, TimeUnit.MILLISECONDS)) result else fallback
+    }
+
+    fun snapshot(): ScreenSnapshot? = withService(4000L, null) { it.captureSnapshot() }
+
+    fun readScreen(): String {
+        if (service == null) return "Accessibility service is not connected"
+        return withService(4000L, "Screen read timed out") { it.legacyTextSnapshot() }
+    }
+
+    fun tap(normalizedX: Double, normalizedY: Double, width: Int, height: Int): Boolean {
+        val active = service ?: return false
+        val x = (Gestures.clampUnit(normalizedX) * width).toFloat()
+        val y = (Gestures.clampUnit(normalizedY) * height).toFloat()
+        return active.awaitGesture { callback ->
+            mainHandler.post { active.dispatchTap(x, y, callback) }
+        }
+    }
+
+    fun longPress(normalizedX: Double, normalizedY: Double, width: Int, height: Int, durationMs: Long): Boolean {
+        val active = service ?: return false
+        val x = (Gestures.clampUnit(normalizedX) * width).toFloat()
+        val y = (Gestures.clampUnit(normalizedY) * height).toFloat()
+        return active.awaitGesture { callback ->
+            mainHandler.post { active.dispatchLongPress(x, y, durationMs, callback) }
+        }
+    }
+
+    fun doubleTap(normalizedX: Double, normalizedY: Double, width: Int, height: Int): Boolean {
+        val active = service ?: return false
+        val x = (Gestures.clampUnit(normalizedX) * width).toFloat()
+        val y = (Gestures.clampUnit(normalizedY) * height).toFloat()
+        return withService(4000L, false) {
+            var completed = false
+            val latch = CountDownLatch(1)
+            it.dispatchDoubleTap(x, y) { ok ->
+                completed = ok
+                latch.countDown()
+            }
+            latch.await(3, TimeUnit.SECONDS) && completed
+        }
+    }
+
+    fun swipe(
+        startX: Double,
+        startY: Double,
+        endX: Double,
+        endY: Double,
+        width: Int,
+        height: Int,
+        durationMs: Long
+    ): Boolean {
+        val active = service ?: return false
+        val points = Gestures.toPixels(startX.toFloat(), startY.toFloat(), endX.toFloat(), endY.toFloat(), width, height)
+        return withService(4000L, false) {
+            var completed = false
+            val latch = CountDownLatch(1)
+            it.dispatchSwipe(points[0], points[1], points[2], points[3], durationMs) { ok ->
+                completed = ok
+                latch.countDown()
+            }
+            latch.await(3, TimeUnit.SECONDS) && completed
+        }
+    }
+
+    fun scroll(direction: String, amount: Double, width: Int, height: Int): Boolean {
+        val path = Gestures.scrollPath(direction, amount) ?: return false
+        return swipe(
+            path[0].toDouble(), path[1].toDouble(), path[2].toDouble(), path[3].toDouble(),
+            width, height, Gestures.DEFAULT_SWIPE_MS
+        )
+    }
+
+    /** Clicks the element with this accessibility id; falls back to its center point. */
+    fun tapElementById(id: String): Boolean = withService(3000L, false) { active ->
+        val node = active.findNodeById(id)
+        if (node == null) {
+            false
+        } else if (active.clickNode(node)) {
+            true
+        } else {
+            val bounds = android.graphics.Rect()
+            node.getBoundsInScreen(bounds)
+            val metrics = active.resources.displayMetrics
+            if (bounds.isEmpty) false
+            else tap(
+                bounds.exactCenterX().toDouble() / metrics.widthPixels,
+                bounds.exactCenterY().toDouble() / metrics.heightPixels,
+                metrics.widthPixels,
+                metrics.heightPixels
+            )
+        }
+    }
+
+    fun tapText(query: String, exact: Boolean = false): Boolean {
+        val snapshot = snapshot() ?: return false
+        val element = snapshot.findElement(query, exact, requireClickable = true)
+            ?: snapshot.findElement(query, exact) ?: return false
+        return tap(
+            element.centerX.toDouble() / snapshot.width.coerceAtLeast(1),
+            element.centerY.toDouble() / snapshot.height.coerceAtLeast(1),
+            snapshot.width, snapshot.height
+        )
     }
 
     fun isSensitiveTarget(x: Double, y: Double, width: Int, height: Int): Boolean {
         val active = service ?: return false
-        val latch = CountDownLatch(1)
-        val result = AtomicBoolean(false)
-        mainHandler.post {
-            result.set(active.isSensitiveTarget(
-                (x.coerceIn(0.0, 1.0) * width).toFloat(),
-                (y.coerceIn(0.0, 1.0) * height).toFloat()
-            ))
-            latch.countDown()
+        return withService(2000L, false) {
+            active.isSensitiveTarget(
+                (Gestures.clampUnit(x) * width).toFloat(),
+                (Gestures.clampUnit(y) * height).toFloat()
+            )
         }
-        return latch.await(2, TimeUnit.SECONDS) && result.get()
     }
 
-    fun setFocusedText(text: String): Boolean {
-        val active = service ?: return false
-        val latch = CountDownLatch(1)
-        val result = AtomicBoolean(false)
-        mainHandler.post {
-            result.set(active.setFocusedText(text.take(2000)))
-            latch.countDown()
-        }
-        return latch.await(2, TimeUnit.SECONDS) && result.get()
+    fun setFocusedText(text: String, clear: Boolean = false): Boolean = withService(3000L, false) {
+        it.setFocusedText(text.take(TextEngine.MAX_LENGTH), clear)
     }
 
-    fun goBack(): Boolean {
-        val active = service ?: return false
-        val latch = CountDownLatch(1)
-        val result = AtomicBoolean(false)
-        mainHandler.post {
-            result.set(active.launchBack())
-            latch.countDown()
-        }
-        return latch.await(2, TimeUnit.SECONDS) && result.get()
+    fun typeIntoField(id: String, text: String, clear: Boolean): Boolean = withService(3000L, false) {
+        it.typeIntoField(id, text.take(TextEngine.MAX_LENGTH), clear)
+    }
+
+    fun pressKey(key: String): Boolean = withService(3000L, false) { it.pressKey(key) }
+
+    fun goBack(): Boolean = withService(2000L, false) { it.launchBack() }
+
+    fun goHome(): Boolean = withService(2000L, false) { it.performHome() }
+
+    fun openRecents(): Boolean = withService(2000L, false) { it.performRecents() }
+
+    fun openNotifications(): Boolean = withService(2000L, false) { it.performNotificationShade() }
+
+    fun focusedFieldId(): String? {
+        val snapshot = snapshot() ?: return null
+        return snapshot.editableField()?.id
     }
 }

@@ -1,6 +1,7 @@
 package com.omnicontrol
 
 import android.Manifest
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -13,6 +14,7 @@ import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -46,6 +48,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.omnicontrol.capture.ScreenCaptureService
+import com.omnicontrol.capture.ScreenCaptureState
+import com.omnicontrol.capture.ScreenshotStoreHolder
 import com.omnicontrol.mcp.ConnectedClient
 import com.omnicontrol.mcp.McpRelayService
 import com.omnicontrol.mcp.McpServerService
@@ -78,6 +83,16 @@ class MainActivity : ComponentActivity() {
     private val overlayState = mutableStateOf("Checking")
     private val controlEnabledState = mutableStateOf(true)
     private val keyStatusState = mutableStateOf("Checking")
+    private val captureState = mutableStateOf("Not running")
+    private val captureLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val data = result.data
+        if (result.resultCode == Activity.RESULT_OK && data != null) {
+            startForegroundService(ScreenCaptureService.startIntent(this, result.resultCode, data))
+            captureState.value = "Starting…"
+        } else {
+            captureState.value = "Consent denied"
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -111,6 +126,7 @@ class MainActivity : ComponentActivity() {
                     keyStatus = keyStatusState.value,
                     accessibility = accessibilityState.value,
                     overlay = overlayState.value,
+                    captureStatus = captureState.value,
                     controlEnabled = controlEnabledState.value,
                     onApprove = { McpRelayService.requestDecision(this, it, "approve") },
                     onDeny = { McpRelayService.requestDecision(this, it, "deny") },
@@ -121,8 +137,19 @@ class MainActivity : ComponentActivity() {
                     onCopyName = { copyText("MCP name", MCP_NAME) },
                     onToggleControl = {
                         val next = !controlEnabledState.value
+                        if (!next) McpServerService.emergencyStop()
                         ControlSafetyState.setEnabled(this, next)
                         controlEnabledState.value = next
+                    },
+                    onScreenCapture = {
+                        if (ScreenCaptureState.running) {
+                            ScreenCaptureService.stop(this)
+                            captureState.value = "Stopping…"
+                        } else {
+                            val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE)
+                                as android.media.projection.MediaProjectionManager
+                            captureLauncher.launch(manager.createScreenCaptureIntent())
+                        }
                     },
                     onAccessibilitySettings = {
                         startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
@@ -161,6 +188,12 @@ class MainActivity : ComponentActivity() {
             if (PermissionStatus.accessibilityEnabled(this)) "Enabled" else "Not enabled"
         overlayState.value =
             if (PermissionStatus.overlayGranted(this)) "Granted" else "Not granted"
+        captureState.value = when {
+            ScreenCaptureState.running -> "Running (${ScreenCaptureState.width}x${ScreenCaptureState.height})"
+            ScreenCaptureState.lastError.isNotBlank() -> ScreenCaptureState.lastError
+            else -> "Not running"
+        }
+        ScreenshotStoreHolder.store(this)
     }
 
     private fun requestNotificationPermissionIfNeeded() {
@@ -203,6 +236,7 @@ private fun Dashboard(
     keyStatus: String,
     accessibility: String,
     overlay: String,
+    captureStatus: String,
     controlEnabled: Boolean,
     onApprove: (String) -> Unit,
     onDeny: (String) -> Unit,
@@ -213,7 +247,8 @@ private fun Dashboard(
     onCopyName: () -> Unit,
     onToggleControl: () -> Unit,
     onAccessibilitySettings: () -> Unit,
-    onFloatingControl: () -> Unit
+    onFloatingControl: () -> Unit,
+    onScreenCapture: () -> Unit
 ) {
     val connected = RelayState.connected
     val pending = RelayState.pending
@@ -269,11 +304,13 @@ private fun Dashboard(
                 backendReachable = RelayState.backendReachable,
                 backendVersion = RelayState.backendVersion,
                 lastSyncAt = RelayState.lastSyncAt,
+                captureStatus = captureStatus,
                 controlEnabled = controlEnabled,
                 onReconnect = onReconnect,
                 onFloatingControl = onFloatingControl,
                 onAccessibilitySettings = onAccessibilitySettings,
-                onToggleControl = onToggleControl
+                onToggleControl = onToggleControl,
+                onScreenCapture = onScreenCapture
             )
 
             Text(
@@ -469,11 +506,13 @@ private fun DiagnosticsSection(
     backendReachable: Boolean?,
     backendVersion: String,
     lastSyncAt: Long,
+    captureStatus: String,
     controlEnabled: Boolean,
     onReconnect: () -> Unit,
     onFloatingControl: () -> Unit,
     onAccessibilitySettings: () -> Unit,
-    onToggleControl: () -> Unit
+    onToggleControl: () -> Unit,
+    onScreenCapture: () -> Unit
 ) {
     SectionCard("DIAGNOSTICS") {
         DiagnosticRow("Relay connection", if (RelayState.connected) "Connected" else if (RelayState.connecting) "Connecting…" else "Offline")
@@ -491,6 +530,7 @@ private fun DiagnosticsSection(
         DiagnosticRow("Android Keystore", keyStatus)
         DiagnosticRow("Accessibility", accessibility)
         DiagnosticRow("Overlay permission", overlay)
+        DiagnosticRow("Screen capture", captureStatus)
         Spacer(Modifier.height(2.dp))
         Button(
             onClick = onReconnect,
@@ -505,6 +545,12 @@ private fun DiagnosticsSection(
             shape = RoundedCornerShape(12.dp)
         ) { Text("ENABLE FLOATING AI BUBBLE", fontWeight = FontWeight.Bold) }
         Button(
+            onClick = onScreenCapture,
+            modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.buttonColors(containerColor = PanelButton, contentColor = Color.White),
+            shape = RoundedCornerShape(12.dp)
+        ) { Text(if (captureStatus.startsWith("Running") || captureStatus == "Starting…") "STOP SCREEN CAPTURE" else "ENABLE SCREEN CAPTURE", color = Color.White) }
+        Button(
             onClick = onAccessibilitySettings,
             modifier = Modifier.fillMaxWidth(),
             colors = ButtonDefaults.buttonColors(containerColor = PanelButton, contentColor = Color.White),
@@ -518,7 +564,7 @@ private fun DiagnosticsSection(
                 contentColor = if (controlEnabled) Color.White else Color(0xFF041008)
             ),
             shape = RoundedCornerShape(12.dp)
-        ) { Text(if (controlEnabled) "EMERGENCY STOP" else "ENABLE REMOTE CONTROL", fontWeight = FontWeight.Bold) }
+        ) { Text(if (controlEnabled) "EMERGENCY STOP (CANCELS ALL TASKS)" else "ENABLE REMOTE CONTROL", fontWeight = FontWeight.Bold) }
     }
 }
 

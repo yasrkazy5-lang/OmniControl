@@ -1,9 +1,22 @@
 package com.omnicontrol.mcp
 
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.os.IBinder
+import android.util.Base64
 import com.omnicontrol.accessibility.AccessibilityController
+import com.omnicontrol.capture.OcrProcessor
+import com.omnicontrol.capture.ScreenCaptureService
+import com.omnicontrol.capture.ScreenCaptureState
+import com.omnicontrol.capture.ScreenshotStore
+import com.omnicontrol.capture.ScreenshotStoreHolder
+import com.omnicontrol.engine.Gestures
+import com.omnicontrol.engine.ScreenDiff
+import com.omnicontrol.engine.ScreenSnapshot
+import com.omnicontrol.engine.ScreenWaiter
+import com.omnicontrol.engine.TaskParser
+import com.omnicontrol.engine.TextEngine
 import com.omnicontrol.overlay.FloatingControlService
 import com.omnicontrol.overlay.OverlayCommandBus
 import com.omnicontrol.security.ActionApprovalManager
@@ -14,6 +27,7 @@ import com.omnicontrol.showOngoingControlNotification
 import fi.iki.elonen.NanoHTTPD
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.UUID
 
 /**
  * Stateless MCP HTTP endpoint bound exclusively to 127.0.0.1.
@@ -22,9 +36,15 @@ import org.json.JSONObject
  */
 class McpServerService : Service() {
     private var server: LocalMcpServer? = null
+    private lateinit var tasks: TaskManager
+    private val startedAt = System.currentTimeMillis()
+
+    @Volatile private var lastRequestAt = 0L
 
     override fun onCreate() {
         super.onCreate()
+        instance = this
+        tasks = TaskManager(applicationContext)
         showOngoingControlNotification(4101, "OmniControl MCP active", "Secure local MCP connection is running")
         startServer()
     }
@@ -52,6 +72,7 @@ class McpServerService : Service() {
     }
 
     override fun onDestroy() {
+        if (instance === this) instance = null
         server?.stop()
         server = null
         isRunning = false
@@ -63,7 +84,15 @@ class McpServerService : Service() {
     companion object {
         @Volatile var isRunning: Boolean = false
             private set
+        @Volatile private var instance: McpServerService? = null
         private const val PORT = 8765
+
+        /** Cancels every running task and turns remote control off. */
+        fun emergencyStop(): Int {
+            val running = instance ?: return 0
+            running.tasks.emergencyStop()
+            return 1
+        }
     }
 
     private inner class LocalMcpServer(private val token: String) :
@@ -74,7 +103,12 @@ class McpServerService : Service() {
                 return json(Response.Status.OK, JSONObject()
                     .put("status", "ok")
                     .put("service", "OmniControl MCP")
-                    .put("transport", "local-loopback"))
+                    .put("version", McpProtocol.SERVER_VERSION)
+                    .put("transport", "local-loopback")
+                    .put("uptimeMs", System.currentTimeMillis() - startedAt)
+                    .put("lastRequestAt", lastRequestAt)
+                    .put("accessibilityConnected", AccessibilityController.isConnected())
+                    .put("screenCapture", ScreenCaptureState.statusJson()))
             }
             if (session.uri == "/mcp" && session.method != Method.POST) {
                 return json(
@@ -99,6 +133,7 @@ class McpServerService : Service() {
             val request = runCatching { JSONObject(body) }.getOrElse {
                 return json(Response.Status.BAD_REQUEST, errorJson(null, -32700, "Parse error"))
             }
+            lastRequestAt = System.currentTimeMillis()
 
             val method = request.optString("method")
             val params = request.optJSONObject("params") ?: JSONObject()
@@ -120,7 +155,7 @@ class McpServerService : Service() {
                 headerVersion = session.headers["mcp-protocol-version"],
                 headerMethod = session.headers["mcp-method"],
                 headerName = session.headers["mcp-name"],
-                tools = buildTools()
+                tools = McpToolCatalog.build()
             ) { name, callParams, callId -> handleToolCall(callId, callParams) }
 
             if (reply.status == 202 || reply.body == null) {
@@ -130,236 +165,433 @@ class McpServerService : Service() {
             return json(status, reply.body)
         }
 
-        private fun buildTools(): JSONArray {
-            val tools = JSONArray()
-            tools.put(toolDefinition(
-                "omnicontrol_read_screen",
-                "Reads visible accessibility text, editable fields, clickable labels, and screen bounds. Requires Accessibility permission; may expose private on-screen content to the connected AI.",
-                objectSchema(JSONObject())
-            ))
-            tools.put(toolDefinition(
-                "omnicontrol_device_status",
-                "Returns this Android device identity and permission status. Read-only.",
-                objectSchema(JSONObject())
-            ))
-            tools.put(toolDefinition(
-                "omnicontrol_set_task_status",
-                "Shows a short task-progress message in the OmniControl floating bubble. It does not perform phone actions.",
-                objectSchema(
-                    JSONObject()
-                        .put("state", JSONObject().put("type", "string")
-                            .put("enum", JSONArray().put("THINKING").put("WORKING").put("WAITING").put("DONE").put("ERROR")))
-                        .put("message", JSONObject().put("type", "string").put("maxLength", 240)),
-                    JSONArray().put("message")
-                )
-            ))
-            tools.put(toolDefinition(
-                "omnicontrol_move_pointer",
-                "Moves the visible green pointer overlay. The pressed flag only animates the pointer; it does not tap the screen.",
-                objectSchema(
-                    JSONObject()
-                        .put("x", numberSchema())
-                        .put("y", numberSchema())
-                        .put("pressed", JSONObject().put("type", "boolean"))
-                        .put("visible", JSONObject().put("type", "boolean")),
-                    JSONArray().put("x").put("y")
-                )
-            ))
-            tools.put(toolDefinition(
-                "omnicontrol_list_apps",
-                "Lists launchable apps installed on this Android device with their package names.",
-                objectSchema(JSONObject())
-            ))
-            tools.put(toolDefinition(
-                "omnicontrol_launch_app",
-                "Launches an installed Android app by package name.",
-                objectSchema(
-                    JSONObject().put("packageName", JSONObject().put("type", "string")),
-                    JSONArray().put("packageName")
-                )
-            ))
-            tools.put(toolDefinition(
-                "omnicontrol_tap",
-                "Performs one screen tap through the user-enabled Accessibility Service. Set sensitive=true for actions that send, delete, purchase, or publish; OmniControl will request approval on the phone.",
-                objectSchema(
-                    JSONObject()
-                        .put("x", numberSchema())
-                        .put("y", numberSchema())
-                        .put("sensitive", JSONObject().put("type", "boolean")),
-                    JSONArray().put("x").put("y")
-                )
-            ))
-            tools.put(toolDefinition(
-                "omnicontrol_type_text",
-                "Types into the currently focused non-password field. Sensitive text actions require approval on the phone.",
-                objectSchema(
-                    JSONObject()
-                        .put("text", JSONObject().put("type", "string").put("maxLength", 2000))
-                        .put("sensitive", JSONObject().put("type", "boolean")),
-                    JSONArray().put("text")
-                )
-            ))
-            tools.put(toolDefinition(
-                "omnicontrol_go_back",
-                "Performs Android's Back action using the user-enabled Accessibility Service.",
-                objectSchema(JSONObject())
-            ))
-            return tools
-        }
-
-        private fun objectSchema(properties: JSONObject, required: JSONArray = JSONArray()) =
-            JSONObject().put("type", "object")
-                .put("properties", properties)
-                .put("required", required)
-                .put("additionalProperties", false)
-
-        private fun numberSchema() = JSONObject()
-            .put("type", "number").put("minimum", 0).put("maximum", 1)
-
-        private fun toolDefinition(name: String, description: String, schema: JSONObject) =
-            JSONObject().put("name", name).put("description", description).put("inputSchema", schema)
-
         private fun handleToolCall(id: Any?, params: JSONObject): JSONObject {
             val name = params.optString("name")
             val args = params.optJSONObject("arguments") ?: JSONObject()
             if (name != "omnicontrol_device_status" && !ControlSafetyState.isEnabled(this@McpServerService)) {
                 return toolError(id, "Emergency stop is active. Re-enable remote control in OmniControl before running actions.")
             }
-            return when (name) {
-                "omnicontrol_read_screen" -> {
-                    if (!AccessibilityController.isConnected()) {
-                        toolError(id, "Enable OmniControl Accessibility in Android settings first")
-                    } else {
-                        toolResult(id, AccessibilityController.readScreen())
-                    }
-                }
-                "omnicontrol_device_status" -> {
-                    val status = JSONObject()
-                        .put("deviceId", DeviceIdentity(this@McpServerService).deviceId)
-                        .put("accessibilityEnabled", PermissionStatus.accessibilityEnabled(this@McpServerService))
-                        .put("accessibilityConnected", AccessibilityController.isConnected())
-                        .put("overlayGranted", PermissionStatus.overlayGranted(this@McpServerService))
-                        .put("overlayRunning", FloatingControlService.isRunning)
-                        .put("remoteControlEnabled", ControlSafetyState.isEnabled(this@McpServerService))
-                        .put("mcpTransport", "local-loopback")
-                    toolResult(id, status.toString())
-                }
-                "omnicontrol_set_task_status" -> {
-                    val message = args.optString("message").take(240)
-                    if (message.isBlank()) {
-                        toolError(id, "A non-empty status message is required")
-                    } else {
-                        val state = args.optString("state", "WORKING").uppercase().take(40)
-                        OverlayCommandBus.publishStatus(this@McpServerService, state, message)
-                        toolResult(id, "Floating status updated")
-                    }
-                }
-                "omnicontrol_move_pointer" -> {
-                    if (!PermissionStatus.overlayGranted(this@McpServerService) ||
-                        !FloatingControlService.isRunning
-                    ) {
-                        toolError(id, "Enable the floating AI bubble and grant display-over-other-apps permission first")
-                    } else {
-                        OverlayCommandBus.publishPointer(
-                            this@McpServerService,
-                            args.optDouble("x", 0.5),
-                            args.optDouble("y", 0.5),
-                            args.optBoolean("pressed", false),
-                            args.optBoolean("visible", true)
-                        )
-                        toolResult(id, "Pointer overlay updated")
-                    }
-                }
-                "omnicontrol_list_apps" -> {
-                    val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-                    val apps = packageManager.queryIntentActivities(launcherIntent, 0)
-                        .map { it.activityInfo }
-                        .distinctBy { it.packageName }
-                        .sortedBy { it.loadLabel(packageManager).toString().lowercase() }
-                        .take(200)
-                    val result = JSONArray()
-                    apps.forEach { info ->
-                        result.put(JSONObject()
-                            .put("name", info.loadLabel(packageManager).toString())
-                            .put("packageName", info.packageName))
-                    }
-                    toolResult(id, result.toString())
-                }
-                "omnicontrol_launch_app" -> {
-                    val packageName = args.optString("packageName")
-                    if (!packageName.matches(Regex("[A-Za-z0-9_.]+"))) {
-                        toolError(id, "Invalid Android package name")
-                    } else {
-                        val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
-                        if (launchIntent == null) {
-                            toolError(id, "App is not installed or has no launch activity")
-                        } else {
-                            runCatching {
-                                launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                startActivity(launchIntent)
-                            }.fold(
-                                onSuccess = { toolResult(id, "App launch requested: $packageName") },
-                                onFailure = { toolError(id, "Android blocked app launch: ${it.message ?: "unknown error"}") }
-                            )
-                        }
-                    }
-                }
-                "omnicontrol_tap" -> {
-                    val x = args.optDouble("x", 0.5).coerceIn(0.0, 1.0)
-                    val y = args.optDouble("y", 0.5).coerceIn(0.0, 1.0)
-                    val metrics = resources.displayMetrics
-                    val connected = AccessibilityController.isConnected()
-                    val sensitiveTarget = connected && AccessibilityController.isSensitiveTarget(
-                        x, y, metrics.widthPixels, metrics.heightPixels
-                    )
-                    val needsApproval = args.optBoolean("sensitive", false) || sensitiveTarget
-                    val approved = !needsApproval || ActionApprovalManager.request(
-                        this@McpServerService,
-                        "AI requests a tap on a potentially sensitive control. Review the screen before approving."
-                    )
-                    if (!approved) {
-                        toolError(id, "Sensitive tap was denied, timed out, or no approval overlay is active")
-                    } else if (!connected) {
-                        toolError(id, "Enable OmniControl Accessibility in Android settings first")
-                    } else {
-                        if (FloatingControlService.isRunning) {
-                            OverlayCommandBus.publishPointer(this@McpServerService, x, y, true, true)
-                        }
-                        val success = AccessibilityController.tap(x, y, metrics.widthPixels, metrics.heightPixels)
-                        if (FloatingControlService.isRunning) {
-                            OverlayCommandBus.publishPointer(this@McpServerService, x, y, false, true)
-                        }
-                        if (success) toolResult(id, "Tap dispatched")
-                        else toolError(id, "Android did not complete the tap gesture")
-                    }
-                }
-                "omnicontrol_type_text" -> {
-                    val sensitive = args.optBoolean("sensitive", false)
-                    val approved = !sensitive || ActionApprovalManager.request(
-                        this@McpServerService,
-                        "AI requests sensitive text entry in the currently focused field."
-                    )
-                    if (!approved) {
-                        toolError(id, "Sensitive text entry was denied, timed out, or no approval overlay is active")
-                    } else if (!AccessibilityController.isConnected()) {
-                        toolError(id, "Enable OmniControl Accessibility in Android settings first")
-                    } else {
-                        val text = args.optString("text").take(2000)
-                        if (AccessibilityController.setFocusedText(text)) toolResult(id, "Text entered in focused field")
-                        else toolError(id, "No editable non-password field is focused")
-                    }
-                }
-                "omnicontrol_go_back" -> {
-                    if (!AccessibilityController.isConnected()) {
-                        toolError(id, "Enable OmniControl Accessibility in Android settings first")
-                    } else if (AccessibilityController.goBack()) {
-                        toolResult(id, "Back action completed")
-                    } else {
-                        toolError(id, "Android did not perform the Back action")
-                    }
-                }
-                else -> errorJson(id, -32602, "Unknown tool")
+            return runCatching { route(id, name, args) }.getOrElse { error ->
+                toolError(id, "Tool '${name.ifBlank { "?" }}' failed: ${error.message ?: "unknown error"}")
             }
+        }
+
+        private fun route(id: Any?, name: String, args: JSONObject): JSONObject = when (name) {
+            "omnicontrol_read_screen" -> {
+                if (!AccessibilityController.isConnected()) {
+                    toolError(id, "Enable OmniControl Accessibility in Android settings first")
+                } else {
+                    toolResult(id, AccessibilityController.readScreen())
+                }
+            }
+            "omnicontrol_device_status" -> toolResult(id, deviceStatus().toString())
+            "omnicontrol_set_task_status" -> {
+                val message = args.optString("message").take(240)
+                if (message.isBlank()) toolError(id, "A non-empty status message is required")
+                else {
+                    val state = args.optString("state", "WORKING").uppercase().take(40)
+                    OverlayCommandBus.publishStatus(this@McpServerService, state, message)
+                    toolResult(id, "Floating status updated")
+                }
+            }
+            "omnicontrol_move_pointer" -> {
+                if (!PermissionStatus.overlayGranted(this@McpServerService) || !FloatingControlService.isRunning) {
+                    toolError(id, "Enable the floating AI bubble and grant display-over-other-apps permission first")
+                } else {
+                    OverlayCommandBus.publishPointer(
+                        this@McpServerService,
+                        args.optDouble("x", 0.5),
+                        args.optDouble("y", 0.5),
+                        args.optBoolean("pressed", false),
+                        args.optBoolean("visible", true)
+                    )
+                    toolResult(id, "Pointer overlay updated")
+                }
+            }
+            "omnicontrol_list_apps" -> toolResult(id, listApps().toString())
+            "omnicontrol_launch_app" -> {
+                val packageName = args.optString("packageName")
+                if (!packageName.matches(Regex("[A-Za-z0-9_.]+"))) {
+                    toolError(id, "Invalid Android package name")
+                } else {
+                    val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
+                    if (launchIntent == null) toolError(id, "App is not installed or has no launch activity")
+                    else runCatching {
+                        launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        startActivity(launchIntent)
+                    }.fold(
+                        onSuccess = { toolResult(id, "App launch requested: $packageName") },
+                        onFailure = { toolError(id, "Android blocked app launch: ${it.message ?: "unknown error"}") }
+                    )
+                }
+            }
+            "omnicontrol_tap" -> tapTool(id, args)
+            "omnicontrol_type_text" -> typeText(id, args)
+            "omnicontrol_go_back" -> {
+                if (!AccessibilityController.isConnected()) toolError(id, "Enable OmniControl Accessibility in Android settings first")
+                else if (AccessibilityController.goBack()) toolResult(id, "Back action completed")
+                else toolError(id, "Android did not perform the Back action")
+            }
+
+            // ---- structured screen ----
+            "omnicontrol_screen_snapshot" -> {
+                val snapshot = AccessibilityController.snapshot()
+                    ?: return toolError(id, "Enable OmniControl Accessibility in Android settings first")
+                val json = snapshot.toJson(includeElements = args.optBoolean("includeElements", true))
+                if (args.optBoolean("includeOcr", false)) {
+                    json.put("ocr", ocrNow(80))
+                }
+                toolResult(id, json.toString())
+            }
+            "omnicontrol_find_element" -> {
+                val query = args.optString("text")
+                val snapshot = AccessibilityController.snapshot()
+                    ?: return toolError(id, "Enable OmniControl Accessibility in Android settings first")
+                val matches = snapshot.findAll(query, args.optBoolean("exact", false))
+                    .filter { !args.optBoolean("clickableOnly", false) || it.clickable }
+                val array = JSONArray()
+                matches.forEach { array.put(it.toJson()) }
+                toolResult(id, JSONObject()
+                    .put("query", query)
+                    .put("count", matches.size)
+                    .put("elements", array).toString())
+            }
+            "omnicontrol_wait_for_change" -> waitTool(id, args)
+            "omnicontrol_screen_ocr" -> toolResult(id, ocrNow(args.optInt("quality", 80)).toString())
+
+            // ---- gestures ----
+            "omnicontrol_tap_element" -> tapElement(id, args)
+            "omnicontrol_long_press" -> {
+                val metrics = resources.displayMetrics
+                val sensitive = args.optBoolean("sensitive", false)
+                if (!sensitiveApproved(sensitive, "AI wants to long-press a sensitive control.")) {
+                    toolError(id, "Long press was denied on the phone")
+                } else if (!AccessibilityController.isConnected()) {
+                    toolError(id, "Enable OmniControl Accessibility in Android settings first")
+                } else if (AccessibilityController.longPress(
+                        args.optDouble("x", 0.5), args.optDouble("y", 0.5),
+                        metrics.widthPixels, metrics.heightPixels,
+                        Gestures.duration(args.optLong("durationMs", Gestures.LONG_PRESS_MS), Gestures.LONG_PRESS_MS)
+                    )
+                ) toolResult(id, "Long press dispatched")
+                else toolError(id, "Android did not complete the long-press gesture")
+            }
+            "omnicontrol_double_tap" -> {
+                val metrics = resources.displayMetrics
+                if (!AccessibilityController.isConnected()) toolError(id, "Enable OmniControl Accessibility in Android settings first")
+                else if (AccessibilityController.doubleTap(args.optDouble("x", 0.5), args.optDouble("y", 0.5), metrics.widthPixels, metrics.heightPixels)) {
+                    toolResult(id, "Double tap dispatched")
+                } else toolError(id, "Android did not complete the double-tap gesture")
+            }
+            "omnicontrol_swipe" -> {
+                val metrics = resources.displayMetrics
+                if (!AccessibilityController.isConnected()) toolError(id, "Enable OmniControl Accessibility in Android settings first")
+                else if (AccessibilityController.swipe(
+                        args.optDouble("startX", 0.5), args.optDouble("startY", 0.8),
+                        args.optDouble("endX", 0.5), args.optDouble("endY", 0.2),
+                        metrics.widthPixels, metrics.heightPixels,
+                        Gestures.duration(args.optLong("durationMs", Gestures.DEFAULT_SWIPE_MS), Gestures.DEFAULT_SWIPE_MS)
+                    )
+                ) toolResult(id, "Swipe dispatched") else toolError(id, "Android did not complete the swipe gesture")
+            }
+            "omnicontrol_scroll" -> {
+                val metrics = resources.displayMetrics
+                val direction = args.optString("direction", "DOWN")
+                if (!AccessibilityController.isConnected()) toolError(id, "Enable OmniControl Accessibility in Android settings first")
+                else if (direction.uppercase() !in Gestures.directions) toolError(id, "Direction must be one of ${Gestures.directions.joinToString()}")
+                else if (AccessibilityController.scroll(direction, Gestures.amount(args.optDouble("amount", 0.6)), metrics.widthPixels, metrics.heightPixels)) {
+                    toolResult(id, "Scrolled $direction")
+                } else toolError(id, "Android did not complete the scroll gesture")
+            }
+            "omnicontrol_press_key" -> {
+                val key = TextEngine.normalizeKey(args.optString("key")) ?: args.optString("key").uppercase()
+                if (!AccessibilityController.isConnected()) toolError(id, "Enable OmniControl Accessibility in Android settings first")
+                else if (AccessibilityController.pressKey(key)) toolResult(id, "Key handled: $key")
+                else toolError(id, "Android could not handle key '$key'")
+            }
+
+            // ---- screenshots & streaming ----
+            "omnicontrol_capture_status" -> toolResult(id, ScreenCaptureState.statusJson()
+                .put("mediaProjectionConsent", ScreenCaptureState.running || ScreenCaptureState.captureRequest != null)
+                .put("note", "Streaming is change-driven frame polling, not continuous video")
+                .toString())
+            "omnicontrol_screenshot" -> screenshotTool(id, args)
+            "omnicontrol_stream_start" -> {
+                if (!ScreenCaptureState.running) {
+                    toolError(id, "Screen capture is not running. Ask the phone owner to grant screen capture in OmniControl.")
+                } else {
+                    ScreenCaptureState.streamFps = args.optDouble("fps", 1.0).coerceIn(0.2, 2.0)
+                    ScreenCaptureState.streamQuality = args.optInt("quality", 70).coerceIn(30, 95)
+                    ScreenCaptureService.setStream(this@McpServerService, ScreenCaptureState.streamFps, ScreenCaptureState.streamQuality)
+                    toolResult(id, ScreenCaptureState.statusJson()
+                        .put("note", "Change-driven streaming started; poll omnicontrol_stream_frame")
+                        .toString())
+                }
+            }
+            "omnicontrol_stream_frame" -> streamFrame(id, args)
+            "omnicontrol_stream_stop" -> {
+                ScreenCaptureState.streamFps = 0.0
+                ScreenCaptureService.setStream(this@McpServerService, 0.0, ScreenCaptureState.streamQuality)
+                toolResult(id, ScreenCaptureState.statusJson().put("streaming", false).toString())
+            }
+
+            // ---- tasks ----
+            "omnicontrol_task_start" -> taskStart(id, args)
+            "omnicontrol_task_status" -> toolResult(id, tasks.status(args.optString("taskId").ifBlank { null }).toString())
+            "omnicontrol_task_cancel" -> {
+                val taskId = args.optString("taskId")
+                if (tasks.cancel(taskId)) toolResult(id, "Task $taskId cancelled")
+                else toolError(id, "No running task with id '$taskId'")
+            }
+            "omnicontrol_task_resume" -> {
+                val result = tasks.resume(args.optString("taskId"))
+                if (result.optBoolean("ok")) toolResult(id, result.toString()) else toolError(id, result.optString("error"))
+            }
+            "omnicontrol_task_list" -> {
+                val list = JSONArray()
+                tasks.list().forEach { list.put(it.summaryJson()) }
+                toolResult(id, JSONObject().put("tasks", list).toString())
+            }
+            "omnicontrol_emergency_stop" -> {
+                val stopped = tasks.cancelAll()
+                ControlSafetyState.setEnabled(this@McpServerService, false)
+                OverlayCommandBus.publishStatus(this@McpServerService, "ERROR", "Emergency stop: all tasks cancelled")
+                toolResult(id, "Emergency stop active. Cancelled $stopped running task(s). Remote control is off until the phone owner re-enables it.")
+            }
+            else -> errorJson(id, -32602, "Unknown tool")
+        }
+
+        // ------------------------------------------------------------- helpers
+
+        private fun deviceStatus(): JSONObject = JSONObject()
+            .put("deviceId", DeviceIdentity(this@McpServerService).deviceId)
+            .put("accessibilityEnabled", PermissionStatus.accessibilityEnabled(this@McpServerService))
+            .put("accessibilityConnected", AccessibilityController.isConnected())
+            .put("overlayGranted", PermissionStatus.overlayGranted(this@McpServerService))
+            .put("overlayRunning", FloatingControlService.isRunning)
+            .put("remoteControlEnabled", ControlSafetyState.isEnabled(this@McpServerService))
+            .put("screenCaptureRunning", ScreenCaptureState.running)
+            .put("screenCaptureSize", "${ScreenCaptureState.width}x${ScreenCaptureState.height}")
+            .put("streaming", ScreenCaptureState.streamFps > 0.0)
+            .put("activeTasks", tasks.status(null).optJSONArray("tasks")?.length() ?: 0)
+            .put("serverVersion", McpProtocol.SERVER_VERSION)
+            .put("mcpTransport", "local-loopback")
+
+        private fun listApps(): JSONArray {
+            val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            val apps = packageManager.queryIntentActivities(launcherIntent, 0)
+                .map { it.activityInfo }
+                .distinctBy { it.packageName }
+                .sortedBy { it.loadLabel(packageManager).toString().lowercase() }
+                .take(200)
+            val result = JSONArray()
+            apps.forEach { info ->
+                result.put(JSONObject()
+                    .put("name", info.loadLabel(packageManager).toString())
+                    .put("packageName", info.packageName))
+            }
+            return result
+        }
+
+        private fun tapTool(id: Any?, args: JSONObject): JSONObject {
+            val x = args.optDouble("x", 0.5).coerceIn(0.0, 1.0)
+            val y = args.optDouble("y", 0.5).coerceIn(0.0, 1.0)
+            val metrics = resources.displayMetrics
+            val connected = AccessibilityController.isConnected()
+            val sensitiveTarget = connected && AccessibilityController.isSensitiveTarget(
+                x, y, metrics.widthPixels, metrics.heightPixels
+            )
+            val needsApproval = args.optBoolean("sensitive", false) || sensitiveTarget
+            val approved = !needsApproval || ActionApprovalManager.request(
+                this@McpServerService,
+                "AI requests a tap on a potentially sensitive control. Review the screen before approving."
+            )
+            if (!approved) return toolError(id, "Sensitive tap was denied, timed out, or no approval overlay is active")
+            if (!connected) return toolError(id, "Enable OmniControl Accessibility in Android settings first")
+            if (FloatingControlService.isRunning) {
+                OverlayCommandBus.publishPointer(this@McpServerService, x, y, true, true)
+            }
+            val success = AccessibilityController.tap(x, y, metrics.widthPixels, metrics.heightPixels)
+            if (FloatingControlService.isRunning) {
+                OverlayCommandBus.publishPointer(this@McpServerService, x, y, false, true)
+            }
+            return if (success) toolResult(id, "Tap dispatched") else toolError(id, "Android did not complete the tap gesture")
+        }
+
+        private fun tapElement(id: Any?, args: JSONObject): JSONObject {
+            if (!AccessibilityController.isConnected()) {
+                return toolError(id, "Enable OmniControl Accessibility in Android settings first")
+            }
+            val elementId = args.optString("elementId")
+            val text = args.optString("text")
+            val snapshot = AccessibilityController.snapshot()
+                ?: return toolError(id, "Could not read the screen")
+            val element = elementId.takeIf { it.isNotBlank() }?.let { snapshot.findById(it) }
+                ?: text.takeIf { it.isNotBlank() }?.let { snapshot.findElement(it, args.optBoolean("exact", false)) }
+            if (element == null) {
+                return toolError(id, "Element '${elementId.ifBlank { text }}' was not found on screen")
+            }
+            if (args.optBoolean("sensitive", false) && !sensitiveApproved(true, "AI wants to tap '${element.label}'.")) {
+                return toolError(id, "Sensitive tap was denied on the phone")
+            }
+            val tapped = AccessibilityController.tapElementById(element.id) ||
+                AccessibilityController.tap(
+                    element.centerX.toDouble() / snapshot.width.coerceAtLeast(1),
+                    element.centerY.toDouble() / snapshot.height.coerceAtLeast(1),
+                    snapshot.width, snapshot.height
+                )
+            if (!tapped) return toolError(id, "Android did not complete the tap gesture")
+            val after = AccessibilityController.snapshot()
+            val change = ScreenDiff.compare(snapshot, after)
+            return toolResult(id, JSONObject()
+                .put("tapped", element.id)
+                .put("label", element.label)
+                .put("screenChanged", change.changed)
+                .put("appeared", JSONArray(change.appeared))
+                .put("disappeared", JSONArray(change.disappeared))
+                .toString())
+        }
+
+        private fun typeText(id: Any?, args: JSONObject): JSONObject {
+            val text = args.optString("text").take(TextEngine.MAX_LENGTH)
+            val sensitive = args.optBoolean("sensitive", false)
+            if (sensitive && !ActionApprovalManager.request(this@McpServerService, "AI requests sensitive text entry in the currently focused field.")) {
+                return toolError(id, "Sensitive text entry was denied, timed out, or no approval overlay is active")
+            }
+            if (!AccessibilityController.isConnected()) {
+                return toolError(id, "Enable OmniControl Accessibility in Android settings first")
+            }
+            val snapshot = AccessibilityController.snapshot()
+                ?: return toolError(id, "Could not read the screen")
+            val field = snapshot.editableField()
+            if (field == null) return toolError(id, "No editable field is on screen")
+            if (field.password) return toolError(id, "OmniControl does not type into password fields")
+            val clear = args.optBoolean("clear", false)
+            val ok = AccessibilityController.typeIntoField(field.id, text, clear)
+            if (!ok) return toolError(id, "The focused field refused the text")
+            if (args.optBoolean("submit", false)) AccessibilityController.pressKey("ENTER")
+            return toolResult(id, JSONObject()
+                .put("typed", TextEngine.displayLength(text))
+                .put("fieldId", field.id)
+                .put("submitted", args.optBoolean("submit", false))
+                .toString())
+        }
+
+        private fun waitTool(id: Any?, args: JSONObject): JSONObject {
+            if (!AccessibilityController.isConnected()) {
+                return toolError(id, "Enable OmniControl Accessibility in Android settings first")
+            }
+            val before = AccessibilityController.snapshot()
+                ?: return toolError(id, "Could not read the screen")
+            val timeout = args.optLong("timeoutMs", 5000L)
+            val waiter = ScreenWaiter()
+            val mode = args.optString("mode", "change").lowercase()
+            val query = args.optString("text")
+            val result = when (mode) {
+                "element" -> waiter.awaitElement(query, args.optBoolean("exact", false), timeoutMs = timeout) {
+                    AccessibilityController.snapshot()
+                }
+                "gone" -> waiter.awaitGone(query, args.optBoolean("exact", false), timeoutMs = timeout) {
+                    AccessibilityController.snapshot()
+                }
+                else -> waiter.awaitChange(before, timeout) { AccessibilityController.snapshot() }
+            }
+            val change = ScreenDiff.compare(before, result.snapshot)
+            val payload = JSONObject()
+                .put("satisfied", result.satisfied)
+                .put("elapsedMs", result.elapsedMs)
+                .put("reason", result.reason)
+                .put("change", change.toJson())
+            return if (result.satisfied) toolResult(id, payload.toString()) else toolError(id, payload.toString())
+        }
+
+        private fun ocrNow(quality: Int): JSONObject {
+            val bytes = ScreenCaptureService.decodeScreenshot(this@McpServerService, quality.coerceIn(30, 100), 1f)
+                ?: return JSONObject()
+                    .put("ok", false)
+                    .put("error", "Screen capture is not running. Ask the phone owner to grant screen capture.")
+            return OcrProcessor.recognise(this@McpServerService, bytes)
+        }
+
+        private fun screenshotTool(id: Any?, args: JSONObject): JSONObject {
+            val quality = args.optInt("quality", 85).coerceIn(30, 100)
+            val scale = args.optDouble("scale", 1.0).toFloat().coerceIn(0.1f, 1f)
+            val request = ScreenCaptureState.captureRequest
+                ?: return toolError(id, "Screen capture is not running. Ask the phone owner to grant screen capture in OmniControl.")
+            val bytes = request(quality, scale, 5000L)
+                ?: return toolError(id, "No frame arrived from MediaProjection in time")
+            val metrics = resources.displayMetrics
+            val meta = ScreenshotStoreHolder.store(this@McpServerService).save(
+                bytes,
+                (metrics.widthPixels * scale).toInt(),
+                (metrics.heightPixels * scale).toInt(),
+                taskId = ScreenCaptureState.taskId,
+                stepId = ScreenCaptureState.stepId
+            )
+            val summary = JSONObject()
+                .put("mimeType", "image/jpeg")
+                .put("bytes", bytes.size)
+                .put("sha256", ScreenshotStore.sha256(bytes))
+                .put("quality", quality)
+                .put("scale", scale)
+                .put("capturedAt", System.currentTimeMillis())
+                .put("streamSeq", ScreenCaptureState.seq)
+                .put("savedFile", meta?.optString("file") ?: "")
+                .put("taskId", ScreenCaptureState.taskId)
+                .put("stepId", ScreenCaptureState.stepId)
+            val base64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+            return McpProtocol.toolResultWithImage(id, summary.toString(), "image/jpeg", base64)
+        }
+
+        private fun streamFrame(id: Any?, args: JSONObject): JSONObject {
+            if (!ScreenCaptureState.running) {
+                return toolError(id, "Screen capture is not running. Ask the phone owner to grant screen capture in OmniControl.")
+            }
+            val since = args.optInt("sinceSeq", 0)
+            val latest = ScreenCaptureState.latest
+            val seq = ScreenCaptureState.seq
+            if (latest == null) return toolResult(id, JSONObject().put("state", "no_frame_yet").toString())
+            if (since > 0 && since == seq) {
+                return toolResult(id, JSONObject()
+                    .put("state", "unchanged")
+                    .put("seq", seq)
+                    .put("frameAt", ScreenCaptureState.latestAt)
+                    .toString())
+            }
+            val summary = JSONObject()
+                .put("state", "frame")
+                .put("seq", seq)
+                .put("frameAt", ScreenCaptureState.latestAt)
+                .put("bytes", latest.size)
+                .put("streaming", ScreenCaptureState.streamFps > 0.0)
+                .put("note", "Change-driven frame polling, not continuous video")
+            return McpProtocol.toolResultWithImage(
+                id, summary.toString(), "image/jpeg", Base64.encodeToString(latest, Base64.NO_WRAP)
+            )
+        }
+
+        private fun taskStart(id: Any?, args: JSONObject): JSONObject {
+            val steps = args.optJSONArray("steps") ?: return toolError(id, "'steps' must be an array")
+            val taskId = "task-" + UUID.randomUUID().toString().take(8)
+            val definition = try {
+                TaskParser.parse(args.optString("title"), steps, taskId)
+            } catch (error: IllegalArgumentException) {
+                return toolError(id, error.message ?: "Invalid task")
+            }
+            val run = tasks.start(definition)
+            return toolResult(id, JSONObject()
+                .put("ok", true)
+                .put("taskId", taskId)
+                .put("title", definition.title)
+                .put("totalSteps", definition.steps.size)
+                .put("status", run.status.name)
+                .put("message", "Task accepted. Poll omnicontrol_task_status with this taskId.")
+                .toString())
+        }
+
+        private fun sensitiveApproved(needed: Boolean, description: String): Boolean {
+            if (!needed) return true
+            return ActionApprovalManager.request(this@McpServerService, description)
         }
 
         private fun toolResult(id: Any?, text: String): JSONObject =

@@ -17,7 +17,7 @@ import org.json.JSONObject
  */
 object McpProtocol {
     const val SERVER_NAME = "OmniControl"
-    const val SERVER_VERSION = "0.2.0"
+    const val SERVER_VERSION = "0.3.0"
     const val MODERN_VERSION = "2026-07-28"
 
     val SUPPORTED_MODERN_VERSIONS = listOf(MODERN_VERSION)
@@ -164,6 +164,23 @@ object McpProtocol {
             .put("resultType", "complete")
             .put("content", JSONArray().put(JSONObject().put("type", "text").put("text", text)))
             .put("isError", isError))
+
+    /** Tool reply with a text note plus an inline image (MCP `image` content). */
+    fun toolResultWithImage(
+        id: Any?,
+        text: String,
+        mimeType: String,
+        base64Data: String,
+        isError: Boolean = false
+    ): JSONObject = result(id, JSONObject()
+        .put("resultType", "complete")
+        .put("content", JSONArray()
+            .put(JSONObject().put("type", "text").put("text", text))
+            .put(JSONObject()
+                .put("type", "image")
+                .put("mimeType", mimeType)
+                .put("data", base64Data)))
+        .put("isError", isError))
 
     fun result(id: Any?, value: JSONObject): JSONObject =
         JSONObject().put("jsonrpc", "2.0").put("id", id).put("result", value)
