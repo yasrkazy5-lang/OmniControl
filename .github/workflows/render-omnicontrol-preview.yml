@@ -1,0 +1,42 @@
+name: OmniControl Remotion Preview
+on:
+  push:
+    paths:
+      - ".github/workflows/render-omnicontrol-preview.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: write
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Download project archive from Drive
+        run: |
+          python -m pip install --quiet gdown
+          gdown --fuzzy "https://drive.google.com/file/d/1wyrC4ZYP-BzglxlbNf5gMMBlp7cvR2SR/view" -O project.zip
+          test -s project.zip
+          unzip -q project.zip -d project
+      - name: Install dependencies
+        run: |
+          cd project/omnicontrol-remotion
+          npm install --no-audit --no-fund
+      - name: Render review preview with Remotion
+        run: |
+          cd project/omnicontrol-remotion
+          mkdir -p out
+          npx remotion render src/index.ts OmniControlShort out/omnicontrol-review-preview.mp4 --codec h264 --crf 26 --scale 0.5
+          test -s out/omnicontrol-review-preview.mp4
+          ffprobe -v error -show_entries format=duration,size -of default=noprint_wrappers=1 out/omnicontrol-review-preview.mp4
+      - name: Upload preview
+        uses: actions/upload-artifact@v4
+        with:
+          name: omnicontrol-review-preview
+          path: project/omnicontrol-remotion/out/omnicontrol-review-preview.mp4
+          if-no-files-found: error
+          retention-days: 7
