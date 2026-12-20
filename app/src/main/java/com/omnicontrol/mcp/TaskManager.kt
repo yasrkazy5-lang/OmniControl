@@ -13,6 +13,7 @@ import com.omnicontrol.engine.TaskRun
 import com.omnicontrol.engine.TaskStateStore
 import com.omnicontrol.engine.TaskStatus
 import com.omnicontrol.overlay.OverlayCommandBus
+import com.omnicontrol.security.ActionRisk
 import com.omnicontrol.security.ControlSafetyState
 import com.omnicontrol.security.ExecutionApprovalPolicy
 import com.omnicontrol.security.PreviewApprovalRegistry
@@ -126,15 +127,14 @@ class TaskManager(private val context: Context) {
         return initial
     }
 
-    /** True when this plan needs an explicit on-phone approval before it starts. */
-    fun requiresPlanApproval(definition: TaskDefinition): Boolean {
-        val risk = ExecutionApprovalPolicy.riskForDefinition(definition)
-        return ExecutionApprovalPolicy.requiresApproval(
-            risk = risk,
-            trustedMode = TrustedExecutionMode(context).enabled,
-            confirmConsequential = SafetySettings(context).confirmConsequential
-        )
-    }
+    /**
+     * True when this plan needs an explicit on-phone approval before it starts.
+     * A plan with one sensitive step always needs it. Routine steps under the
+     * "approve every action" or custom modes are approved per step instead, so
+     * the owner is not asked twice for the same action.
+     */
+    fun requiresPlanApproval(definition: TaskDefinition): Boolean =
+        ExecutionApprovalPolicy.riskForDefinition(definition) == ActionRisk.SENSITIVE
 
     private fun requirePlanApproval(definition: TaskDefinition, approvedPlanHash: String?) {
         if (!requiresPlanApproval(definition)) return
@@ -223,7 +223,14 @@ class TaskManager(private val context: Context) {
                 OverlayCommandBus.publishStatus(
                     context,
                     if (updated.status == TaskStatus.RUNNING) "WORKING" else updated.status.name,
-                    "${updated.progressPercent}% · ${updated.currentStep?.description ?: updated.definition.title}"
+                    "${updated.progressPercent}% · ${updated.currentStep?.description ?: updated.definition.title}",
+                    title = updated.definition.title,
+                    step = (updated.currentIndex + 1).coerceAtMost(updated.definition.steps.size),
+                    total = updated.definition.steps.size,
+                    percent = updated.progressPercent,
+                    error = if (updated.lastFailure.name != "NONE") {
+                        updated.lastFailure.name.replace('_', ' ').lowercase()
+                    } else ""
                 )
             },
             startAt = startAt,
@@ -238,7 +245,14 @@ class TaskManager(private val context: Context) {
         OverlayCommandBus.publishStatus(
             context,
             if (run.status == TaskStatus.COMPLETED) "DONE" else "ERROR",
-            "${run.progressPercent}% · ${run.lastMessage}"
+            "${run.progressPercent}% · ${run.lastMessage}",
+            title = run.definition.title,
+            step = run.completedSteps,
+            total = run.definition.steps.size,
+            percent = run.progressPercent,
+            error = if (run.lastFailure.name != "NONE") {
+                run.lastFailure.name.replace('_', ' ').lowercase()
+            } else ""
         )
         runCatching {
             Diagnostics.log(context).record(

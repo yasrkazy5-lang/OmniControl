@@ -9,6 +9,6 @@ package com.omnicontrol
  * never drift between the APK metadata and the running server again.
  */
 object OmniVersion {
-    const val NAME = "0.4.1"
-    const val CODE = 6
+    const val NAME = "0.5.0"
+    const val CODE = 7
 }

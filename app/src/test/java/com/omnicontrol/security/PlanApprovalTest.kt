@@ -29,11 +29,12 @@ class PlanApprovalTest {
     }
 
     @Test
-    fun `submitting text is consequential and plain typing is routine`() {
+    fun `submitting text is sensitive and plain typing is routine`() {
         val submit = task(step("type_text", mapOf("text" to "hi", "submit" to "true")))
         val typing = task(step("type_text", mapOf("text" to "hi")))
-        assertEquals(ActionRisk.CONSEQUENTIAL, ExecutionApprovalPolicy.riskForDefinition(submit))
+        assertEquals(ActionRisk.SENSITIVE, ExecutionApprovalPolicy.riskForDefinition(submit))
         assertEquals(ActionRisk.ROUTINE, ExecutionApprovalPolicy.riskForDefinition(typing))
+        assertTrue(ExecutionApprovalPolicy.requiresApproval(ActionRisk.SENSITIVE, false, false))
     }
 
     @Test
@@ -46,13 +47,10 @@ class PlanApprovalTest {
     }
 
     @Test
-    fun `consequential plans follow the owner setting and trusted mode`() {
-        val plan = task(step("type_text", mapOf("text" to "hi", "submit" to "true")))
-        val risk = ExecutionApprovalPolicy.riskForDefinition(plan)
-        assertEquals(ActionRisk.CONSEQUENTIAL, risk)
-        assertFalse(ExecutionApprovalPolicy.requiresApproval(risk, trustedMode = false, confirmConsequential = false))
-        assertTrue(ExecutionApprovalPolicy.requiresApproval(risk, trustedMode = false, confirmConsequential = true))
-        assertFalse(ExecutionApprovalPolicy.requiresApproval(risk, trustedMode = true, confirmConsequential = true))
+    fun `consequential actions follow the owner setting and trusted mode`() {
+        assertFalse(ExecutionApprovalPolicy.requiresApproval(ActionRisk.CONSEQUENTIAL, false, false))
+        assertTrue(ExecutionApprovalPolicy.requiresApproval(ActionRisk.CONSEQUENTIAL, false, true))
+        assertFalse(ExecutionApprovalPolicy.requiresApproval(ActionRisk.CONSEQUENTIAL, true, true))
     }
 
     @Test

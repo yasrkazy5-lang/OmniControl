@@ -27,11 +27,14 @@ import com.omnicontrol.capture.ScreenCaptureState
 import com.omnicontrol.capture.ScreenshotStoreHolder
 import com.omnicontrol.diagnostics.ActivityOutcome
 import com.omnicontrol.diagnostics.Diagnostics
+import com.omnicontrol.drawing.DrawingOverlayService
 import com.omnicontrol.mcp.McpRelayService
 import com.omnicontrol.mcp.McpServerService
 import com.omnicontrol.mcp.RelayNotifications
 import com.omnicontrol.mcp.RelayState
 import com.omnicontrol.overlay.FloatingControlService
+import com.omnicontrol.security.ApprovalMode
+import com.omnicontrol.security.ApprovalSettings
 import com.omnicontrol.security.ControlSafetyState
 import com.omnicontrol.security.DeviceIdentity
 import com.omnicontrol.security.PermissionStatus
@@ -46,6 +49,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var identity: DeviceIdentity
     private lateinit var safetySettings: SafetySettings
     private lateinit var trustedMode: TrustedExecutionMode
+    private lateinit var approvalSettings: ApprovalSettings
 
     private val accessibilityState = mutableStateOf("Checking")
     private val overlayState = mutableStateOf("Checking")
@@ -55,6 +59,9 @@ class MainActivity : ComponentActivity() {
     private val trustedModeState = mutableStateOf(false)
     private val confirmConsequentialState = mutableStateOf(false)
     private val autoRecoveryState = mutableStateOf(false)
+    private val approvalModeState = mutableStateOf(ApprovalMode.AUTOMATIC)
+    private val autoAllowRoutineState = mutableStateOf(true)
+    private val autoAllowConsequentialState = mutableStateOf(false)
     private val captureGate = CaptureRequestGate()
 
     private val captureLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -78,6 +85,7 @@ class MainActivity : ComponentActivity() {
         identity = DeviceIdentity(this)
         safetySettings = SafetySettings(this)
         trustedMode = TrustedExecutionMode(this)
+        approvalSettings = ApprovalSettings(this)
         RelayState.deviceId = identity.deviceId
         keyStatusState.value = if (identity.ensureSigningKey()) "Secure key ready" else "Keystore unavailable"
         refreshPermissionStates()
@@ -101,7 +109,12 @@ class MainActivity : ComponentActivity() {
                     controlEnabled = controlEnabledState.value,
                     trustedMode = trustedModeState.value,
                     confirmConsequential = confirmConsequentialState.value,
-                    autoRecovery = autoRecoveryState.value
+                    autoRecovery = autoRecoveryState.value,
+                    approvalMode = approvalModeState.value,
+                    autoAllowRoutine = autoAllowRoutineState.value,
+                    autoAllowConsequential = autoAllowConsequentialState.value,
+                    bubbleRunning = FloatingControlService.isRunning,
+                    drawingRunning = DrawingOverlayService.isRunning
                 ),
                 actions = OmniActions(
                     onApprove = { McpRelayService.requestDecision(this, it, "approve") },
@@ -152,7 +165,27 @@ class MainActivity : ComponentActivity() {
                     onAutoRecoveryChange = { next ->
                         safetySettings.autoRecovery = next
                         autoRecoveryState.value = next
-                    }
+                    },
+                    onApprovalModeChange = { mode ->
+                        approvalSettings.setMode(mode)
+                        approvalModeState.value = mode
+                        Diagnostics.log(this).record(
+                            action = "approval_mode",
+                            durationMs = 0,
+                            target = mode.name.lowercase(),
+                            outcome = ActivityOutcome.SUCCESS,
+                            detail = "Changed by the phone owner"
+                        )
+                    },
+                    onAutoAllowRoutineChange = { next ->
+                        approvalSettings.setAutoAllowRoutine(next)
+                        autoAllowRoutineState.value = next
+                    },
+                    onAutoAllowConsequentialChange = { next ->
+                        approvalSettings.setAutoAllowConsequential(next)
+                        autoAllowConsequentialState.value = next
+                    },
+                    onOpenDrawing = { openScreenDrawing() }
                 ),
                 now = now
             )
@@ -175,6 +208,21 @@ class MainActivity : ComponentActivity() {
         trustedModeState.value = trustedMode.enabled
         confirmConsequentialState.value = safetySettings.confirmConsequential
         autoRecoveryState.value = safetySettings.autoRecovery
+        val rules = approvalSettings.rules
+        approvalModeState.value = rules.mode
+        autoAllowRoutineState.value = rules.autoAllowRoutine
+        autoAllowConsequentialState.value = rules.autoAllowConsequential
+    }
+
+    private fun openScreenDrawing() {
+        if (!PermissionStatus.overlayGranted(this)) {
+            startActivity(
+                Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
+            )
+            return
+        }
+        startForegroundService(Intent(this, DrawingOverlayService::class.java))
+        Toast.makeText(this, "Drawing is open. Tap DONE to close it.", Toast.LENGTH_SHORT).show()
     }
 
     private fun toggleScreenCapture() {

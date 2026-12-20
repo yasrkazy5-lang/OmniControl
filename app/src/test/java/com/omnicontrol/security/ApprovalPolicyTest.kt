@@ -35,7 +35,7 @@ class ApprovalPolicyTest {
     @Test
     fun `classifies send and sensitive taps`() {
         assertEquals(
-            ActionRisk.CONSEQUENTIAL,
+            ActionRisk.SENSITIVE,
             ExecutionApprovalPolicy.riskForTool(
                 "omnicontrol_type_text",
                 JSONObject().put("text", "hello").put("submit", true)

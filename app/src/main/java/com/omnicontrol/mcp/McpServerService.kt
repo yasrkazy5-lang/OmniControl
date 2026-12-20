@@ -183,6 +183,11 @@ class McpServerService : Service() {
             if (name !in alwaysAllowedTools && !ControlSafetyState.isEnabled(this@McpServerService)) {
                 return toolError(id, "Emergency stop is active. Re-enable remote control in OmniControl before running actions.")
             }
+            modeApprovalPrompt(name, args)?.let { prompt ->
+                if (!ActionApprovalManager.request(this@McpServerService, prompt)) {
+                    return toolError(id, "The action was denied or the approval overlay is not active. Nothing ran.")
+                }
+            }
             val startedAtMs = System.currentTimeMillis()
             val result = runCatching { route(id, name, args) }.getOrElse { error ->
                 toolError(id, "Tool '${name.ifBlank { "? " }}' failed: ${error.message ?: "unknown error"}")
@@ -190,6 +195,36 @@ class McpServerService : Service() {
             logToolCall(name, args, result, System.currentTimeMillis() - startedAtMs)
             return result
         }
+
+        /**
+         * Applies the owner's approval mode to direct tool calls that do not
+         * have their own sensitive check. Sensitive actions are never gated
+         * here: their handlers always ask.
+         */
+        private fun modeApprovalPrompt(name: String, args: JSONObject): String? {
+            if (name !in modeGatedTools) return null
+            val risk = ExecutionApprovalPolicy.riskForTool(name, args)
+            if (risk == com.omnicontrol.security.ActionRisk.SENSITIVE) return null
+            val rules = com.omnicontrol.security.ApprovalSettings(this@McpServerService).rules
+            val needed = rules.requiresApproval(
+                risk,
+                trustedMode = TrustedExecutionMode(this@McpServerService).enabled,
+                confirmConsequential = SafetySettings(this@McpServerService).confirmConsequential
+            )
+            if (!needed) return null
+            return "Approval mode: ${rules.mode.label}. AI wants to run ${name.removePrefix("omnicontrol_").replace('_', ' ')}."
+        }
+
+        private val modeGatedTools = setOf(
+            "omnicontrol_tap_element",
+            "omnicontrol_long_press",
+            "omnicontrol_double_tap",
+            "omnicontrol_swipe",
+            "omnicontrol_scroll",
+            "omnicontrol_press_key",
+            "omnicontrol_launch_app",
+            "omnicontrol_go_back"
+        )
 
         /**
          * Records one real measurement plus a sanitized activity entry. A
@@ -294,6 +329,7 @@ class McpServerService : Service() {
                     ?: return toolError(id, "Enable OmniControl Accessibility in Android settings first")
                 val json = snapshot.toJson(includeElements = args.optBoolean("includeElements", true))
                 json.put("understanding", ScreenUnderstanding.analyze(snapshot).toJson())
+                addDrawingIfAny(json, snapshot)
                 if (args.optBoolean("includeOcr", false)) {
                     json.put("ocr", ocrNow(80))
                 }
@@ -315,7 +351,9 @@ class McpServerService : Service() {
             "omnicontrol_understand_screen" -> {
                 val snapshot = AccessibilityController.snapshot()
                     ?: return toolError(id, "Enable OmniControl Accessibility in Android settings first")
-                toolResult(id, ScreenUnderstanding.analyze(snapshot).toJson().toString())
+                val json = ScreenUnderstanding.analyze(snapshot).toJson()
+                addDrawingIfAny(json, snapshot)
+                toolResult(id, json.toString())
             }
             "omnicontrol_wait_for_change" -> waitTool(id, args)
             "omnicontrol_screen_ocr" -> toolResult(id, ocrNow(args.optInt("quality", 80)).toString())
@@ -442,6 +480,17 @@ class McpServerService : Service() {
                     .toString())
             }
             "omnicontrol_performance_report" -> performanceReport(id)
+            "omnicontrol_read_drawing" -> {
+                val snapshot = AccessibilityController.snapshot()
+                val interpretation = com.omnicontrol.drawing.DrawingInterpreter.interpret(
+                    com.omnicontrol.drawing.DrawingRepository.snapshot(), snapshot
+                )
+                toolResult(id, interpretation.toJson()
+                    .put("strokes", com.omnicontrol.drawing.DrawingRepository.toJson())
+                    .put("drawingActive", com.omnicontrol.drawing.DrawingOverlayService.isRunning)
+                    .toString())
+            }
+            "omnicontrol_draw_marks" -> drawMarks(id, args)
             "omnicontrol_emergency_stop" -> {
                 val stopped = tasks.cancelAll()
                 ControlSafetyState.setEnabled(this@McpServerService, false)
@@ -539,7 +588,13 @@ class McpServerService : Service() {
             val sensitiveTarget = connected && AccessibilityController.isSensitiveTarget(
                 x, y, metrics.widthPixels, metrics.heightPixels
             )
-            val needsApproval = args.optBoolean("sensitive", false) || sensitiveTarget
+            val modeNeedsApproval = com.omnicontrol.security.ApprovalSettings(this@McpServerService).rules
+                .requiresApproval(
+                    com.omnicontrol.security.ActionRisk.ROUTINE,
+                    trustedMode = TrustedExecutionMode(this@McpServerService).enabled,
+                    confirmConsequential = SafetySettings(this@McpServerService).confirmConsequential
+                )
+            val needsApproval = args.optBoolean("sensitive", false) || sensitiveTarget || modeNeedsApproval
             val approved = !needsApproval || ActionApprovalManager.request(
                 this@McpServerService,
                 "AI requests a tap on a potentially sensitive control. Review the screen before approving."
@@ -621,11 +676,12 @@ class McpServerService : Service() {
         private fun typeText(id: Any?, args: JSONObject): JSONObject {
             val text = args.optString("text").take(TextEngine.MAX_LENGTH)
             val risk = ExecutionApprovalPolicy.riskForTool("omnicontrol_type_text", args)
-            val needsApproval = ExecutionApprovalPolicy.requiresApproval(
-                risk,
-                trustedMode = TrustedExecutionMode(this@McpServerService).enabled,
-                confirmConsequential = SafetySettings(this@McpServerService).confirmConsequential
-            )
+            val needsApproval = com.omnicontrol.security.ApprovalSettings(this@McpServerService).rules
+                .requiresApproval(
+                    risk,
+                    trustedMode = TrustedExecutionMode(this@McpServerService).enabled,
+                    confirmConsequential = SafetySettings(this@McpServerService).confirmConsequential
+                )
             if (needsApproval && !ActionApprovalManager.request(
                     this@McpServerService,
                     if (risk == com.omnicontrol.security.ActionRisk.SENSITIVE)
@@ -799,6 +855,41 @@ class McpServerService : Service() {
                 .put("preview", preview.toJson())
                 .put("planApproved", requiresApproval)
                 .put("message", "Task accepted. Poll omnicontrol_task_status with this taskId.")
+                .toString())
+        }
+
+        private fun addDrawingIfAny(json: JSONObject, snapshot: com.omnicontrol.engine.ScreenSnapshot) {
+            val strokes = com.omnicontrol.drawing.DrawingRepository.snapshot()
+            if (strokes.isEmpty()) return
+            json.put(
+                "drawing",
+                com.omnicontrol.drawing.DrawingInterpreter.interpret(strokes, snapshot).toJson()
+            )
+        }
+
+        /** Validates AI marks, shows them, and stores them for the user. Visual only. */
+        private fun drawMarks(id: Any?, args: JSONObject): JSONObject {
+            if (!PermissionStatus.overlayGranted(this@McpServerService)) {
+                return toolError(id, "Grant display-over-other-apps permission before drawing marks")
+            }
+            val array = args.optJSONArray("marks") ?: return toolError(id, "'marks' must be an array")
+            if (array.length() == 0) return toolError(id, "At least one mark is required")
+            if (array.length() > 20) return toolError(id, "At most 20 marks are allowed")
+            val strokes = com.omnicontrol.drawing.DrawingRepository.fromJson(array)
+            if (strokes.isEmpty()) return toolError(id, "No valid mark was supplied")
+            com.omnicontrol.drawing.DrawingRepository.publish(strokes)
+            val snapshot = AccessibilityController.snapshot()
+            val interpretation = com.omnicontrol.drawing.DrawingInterpreter.interpret(strokes, snapshot)
+            runCatching {
+                com.omnicontrol.drawing.DrawingOverlayService.start(
+                    this@McpServerService,
+                    com.omnicontrol.drawing.DrawingRepository.toJson().toString()
+                )
+            }.onFailure { error ->
+                return toolError(id, "Android blocked the drawing overlay: ${error.message ?: "unknown error"}")
+            }
+            return toolResult(id, interpretation.toJson()
+                .put("note", "Marks are shown on screen. They are visual annotations only; no touch was sent.")
                 .toString())
         }
 

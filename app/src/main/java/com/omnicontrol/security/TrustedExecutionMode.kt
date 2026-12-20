@@ -79,7 +79,8 @@ object ExecutionApprovalPolicy {
         if (name == "emergency_stop") return ActionRisk.EMERGENCY
         if (name == "type_text") {
             if (args.optBoolean("sensitive", false)) return ActionRisk.SENSITIVE
-            if (args.optBoolean("submit", false)) return ActionRisk.CONSEQUENTIAL
+            // Sending the text is a sensitive action: it always needs approval.
+            if (args.optBoolean("submit", false)) return ActionRisk.SENSITIVE
             return ActionRisk.ROUTINE
         }
         if (name in gestureTools && args.optBoolean("sensitive", false)) {
@@ -92,7 +93,7 @@ object ExecutionApprovalPolicy {
                     val step = steps.optJSONObject(index) ?: continue
                     if (step.optBoolean("sensitive", false)) return ActionRisk.SENSITIVE
                     if (step.optString("kind") == "type_text" && step.optBoolean("submit", false)) {
-                        return ActionRisk.CONSEQUENTIAL
+                        return ActionRisk.SENSITIVE
                     }
                 }
             }
@@ -109,7 +110,7 @@ object ExecutionApprovalPolicy {
         definition.steps.forEach { step ->
             if (step.paramBool("sensitive", false)) return ActionRisk.SENSITIVE
             if (step.kind == "type_text" && step.paramBool("submit", false)) {
-                risk = ActionRisk.CONSEQUENTIAL
+                return ActionRisk.SENSITIVE
             }
         }
         return risk

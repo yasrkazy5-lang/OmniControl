@@ -29,7 +29,30 @@ import org.json.JSONObject
 class AndroidStepExecutor(private val context: Context) : StepExecutor {
     private val waiter = ScreenWaiter()
 
+    private fun approvalSettings() = com.omnicontrol.security.ApprovalSettings(context)
+
+    /**
+     * One gate for every step kind. It follows the owner's approval mode, the
+     * custom rules and trusted mode. Sending text is always sensitive.
+     */
+    private fun requiresStepApproval(step: TaskStep): Boolean =
+        com.omnicontrol.security.StepApprovalPolicy.requiresApproval(
+            step = step,
+            rules = approvalSettings().rules,
+            trustedMode = com.omnicontrol.security.TrustedExecutionMode(context).enabled,
+            confirmConsequential = com.omnicontrol.security.SafetySettings(context).confirmConsequential
+        )
+
     override fun execute(step: TaskStep): StepOutcome {
+        if (requiresStepApproval(step)) {
+            val plan = com.omnicontrol.engine.ActionPreviewBuilder.build(
+                com.omnicontrol.engine.TaskDefinition("step", "Step", listOf(step))
+            )
+            val description = plan.steps.firstOrNull()?.description ?: step.kind
+            if (!ActionApprovalManager.request(context, "Next step: $description")) {
+                return StepOutcome.failure(FailureKind.PERMISSION_DENIED, "The step was denied or no approval overlay is active")
+            }
+        }
         // wait_element / verify_element / verify_text carry their label in `text`.
         val derived = when (step.kind) {
             "wait_element", "verify_element", "verify_text" -> step.param("text").takeIf { it.isNotBlank() }
@@ -93,8 +116,8 @@ class AndroidStepExecutor(private val context: Context) : StepExecutor {
             else StepOutcome.failure(FailureKind.PERMISSION_DENIED, "Enable OmniControl Accessibility in Android settings first")
 
         fun approved(description: String): Boolean {
-            if (!step.paramBool("sensitive", false)) return true
-            return ActionApprovalManager.request(context, description)
+            // The central gate already asked when this step needs approval.
+            return true
         }
 
         return when (step.kind) {
@@ -118,7 +141,7 @@ class AndroidStepExecutor(private val context: Context) : StepExecutor {
                     val x = step.paramDouble("x", 0.5)
                     val y = step.paramDouble("y", 0.5)
                     val sensitive = AccessibilityController.isSensitiveTarget(x, y, width, height)
-                    if (step.paramBool("sensitive", false) || sensitive) {
+                    if (sensitive) {
                         if (!ActionApprovalManager.request(context, "AI wants to tap a sensitive control.")) {
                             return StepOutcome.failure(FailureKind.PERMISSION_DENIED, "Sensitive tap was denied on the phone")
                         }
@@ -269,21 +292,15 @@ class AndroidStepExecutor(private val context: Context) : StepExecutor {
         if (target == null) {
             return StepOutcome.failure(FailureKind.ELEMENT_NOT_FOUND, "No focused editable field was found")
         }
-        if (!step.paramBool("sensitive", false) || ActionApprovalManager.request(
-                context, "AI wants to type ${TextEngine.displayLength(text)} characters into an app field."
-            )
-        ) {
-            val clear = step.paramBool("clear", false)
-            val ok = if (target.clickable || target.editable) {
-                AccessibilityController.typeIntoField(target.id, text, clear)
-            } else false
-            if (!ok) return StepOutcome.failure(FailureKind.TAP_FAILED, "The field refused the text")
-            if (step.paramBool("submit", false)) AccessibilityController.pressKey("ENTER")
-            return StepOutcome.success(
-                "typed ${TextEngine.displayLength(text)} characters",
-                screenChanged = true
-            )
-        }
-        return StepOutcome.failure(FailureKind.PERMISSION_DENIED, "Text entry was denied on the phone")
+        val clear = step.paramBool("clear", false)
+        val ok = if (target.clickable || target.editable) {
+            AccessibilityController.typeIntoField(target.id, text, clear)
+        } else false
+        if (!ok) return StepOutcome.failure(FailureKind.TAP_FAILED, "The field refused the text")
+        if (step.paramBool("submit", false)) AccessibilityController.pressKey("ENTER")
+        return StepOutcome.success(
+            "typed ${TextEngine.displayLength(text)} characters",
+            screenChanged = true
+        )
     }
 }

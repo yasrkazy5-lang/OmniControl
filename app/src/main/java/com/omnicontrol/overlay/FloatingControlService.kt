@@ -15,38 +15,68 @@ import android.os.IBinder
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.omnicontrol.MainActivity
 import com.omnicontrol.R
+import com.omnicontrol.drawing.DrawingOverlayService
+import com.omnicontrol.mcp.McpServerService
+import com.omnicontrol.mcp.RelayState
 import com.omnicontrol.security.ActionApprovalManager
 import com.omnicontrol.security.PermissionStatus
 import com.omnicontrol.showOngoingControlNotification
 
+/**
+ * The floating control bubble: a small draggable badge that opens a live panel
+ * with task progress, errors and in-bubble approval. Nothing is executed before
+ * the owner taps ACCEPT.
+ */
 class FloatingControlService : Service() {
     private lateinit var windowManager: WindowManager
     private var bubble: View? = null
+    private var bubbleParams: WindowManager.LayoutParams? = null
     private var panel: View? = null
     private var panelText: TextView? = null
+    private var panelState: TextView? = null
+    private var panelTitle: TextView? = null
+    private var panelMeta: TextView? = null
+    private var panelError: TextView? = null
+    private var progress: ProgressBarView? = null
+    private var approvalBox: LinearLayout? = null
+    private var approvalText: TextView? = null
+    private var approvalId: String = ""
     private var pointer: View? = null
     private var pointerParams: WindowManager.LayoutParams? = null
-    private lateinit var bubbleParams: WindowManager.LayoutParams
-    private var currentStatus = "جاهز لاستقبال أوامر AI\nلا توجد مهمة نشطة"
-    private var currentClientName = "AI"
     private var bubbleLabel: TextView? = null
+    private var statusDot: View? = null
+
+    private var clientName = "AI"
+    private var state = "READY"
+    private var message = "Waiting for an AI client"
+    private var taskTitle = ""
+    private var stepIndex = 0
+    private var stepTotal = 0
+    private var percent = 0
+    private var errorText = ""
     private var receiverRegistered = false
-    private var approvalPanelActive = false
 
     private val commandReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 OverlayCommandBus.ACTION_STATUS -> {
-                    val state = intent.getStringExtra("state") ?: "WORKING"
-                    val message = intent.getStringExtra("message") ?: ""
-                    currentStatus = "$state\n$message"
-                    showStatusPanel()
+                    state = intent.getStringExtra("state") ?: "WORKING"
+                    message = intent.getStringExtra("message") ?: ""
+                    taskTitle = intent.getStringExtra("title") ?: ""
+                    stepIndex = intent.getIntExtra("step", 0)
+                    stepTotal = intent.getIntExtra("total", 0)
+                    percent = intent.getIntExtra("percent", -1)
+                    errorText = intent.getStringExtra("error") ?: ""
+                    refreshPanel()
+                    refreshDot()
                 }
                 OverlayCommandBus.ACTION_POINTER -> {
                     updatePointer(
@@ -57,14 +87,14 @@ class FloatingControlService : Service() {
                     )
                 }
                 OverlayCommandBus.ACTION_CLIENT_IDENTITY -> {
-                    currentClientName = intent.getStringExtra("clientName")?.take(48)?.ifBlank { "AI" } ?: "AI"
-                    bubbleLabel?.text = clientInitials(currentClientName)
-                    panelText?.text = getString(R.string.bubble_status_format, currentClientName, currentStatus)
+                    clientName = intent.getStringExtra("clientName")?.take(48)?.ifBlank { "AI" } ?: "AI"
+                    bubbleLabel?.text = initials(clientName)
+                    refreshPanel()
                 }
                 OverlayCommandBus.ACTION_APPROVAL_REQUEST -> {
                     val id = intent.getStringExtra("approvalId") ?: return
                     val description = intent.getStringExtra("description") ?: "Sensitive action"
-                    showApprovalPanel(id, description)
+                    showApproval(id, description)
                 }
             }
         }
@@ -72,13 +102,13 @@ class FloatingControlService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        showOngoingControlNotification(4102, "OmniControl floating control", "AI status bubble and pointer are active")
+        showOngoingControlNotification(4102, "OmniControl bubble", "Status, task progress and approvals")
         if (!PermissionStatus.overlayGranted(this)) {
             stopSelf()
             return
         }
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
-        currentClientName = getSharedPreferences("mcp_client", Context.MODE_PRIVATE).getString("name", "AI") ?: "AI"
+        clientName = getSharedPreferences("mcp_client", Context.MODE_PRIVATE).getString("name", "AI") ?: "AI"
         registerCommandReceiver()
         try {
             showBubble()
@@ -89,7 +119,7 @@ class FloatingControlService : Service() {
         }
     }
 
-    @SuppressLint("UnspecifiedRegisterReceiverFlag") // the flag only exists on API 33+
+    @SuppressLint("UnspecifiedRegisterReceiverFlag")
     private fun registerCommandReceiver() {
         val filter = IntentFilter().apply {
             addAction(OverlayCommandBus.ACTION_STATUS)
@@ -106,141 +136,366 @@ class FloatingControlService : Service() {
         receiverRegistered = true
     }
 
-    // minSdk is 26, so the application-overlay window type is always available.
     private fun overlayType(): Int = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
 
+    @SuppressLint("ClickableViewAccessibility")
     private fun showBubble() {
         val root = BubbleRoot(this)
         root.setBackgroundColor(Color.TRANSPARENT)
-        val circle = TextView(this).apply {
-            text = clientInitials(currentClientName)
+        val size = dp(56)
+
+        val badge = TextView(this).apply {
+            text = initials(clientName)
             textSize = 15f
-            setTextColor(Color.rgb(4, 16, 8))
             typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.rgb(4, 21, 11))
             gravity = Gravity.CENTER
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(Color.rgb(40, 232, 121))
-                setStroke(2, Color.rgb(160, 255, 195))
+                setColor(Color.rgb(59, 227, 124))
+                setStroke(dp(2), Color.rgb(168, 245, 198))
             }
             elevation = 12f
         }
-        val size = dp(54)
-        root.addView(circle, FrameLayout.LayoutParams(size, size))
-        bubbleLabel = circle
+        root.addView(badge, FrameLayout.LayoutParams(size, size))
+        bubbleLabel = badge
+
+        val dot = View(this).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.rgb(59, 227, 124))
+                setStroke(dp(2), Color.rgb(4, 7, 5))
+            }
+        }
+        root.addView(dot, FrameLayout.LayoutParams(dp(14), dp(14)).apply {
+            gravity = Gravity.END or Gravity.BOTTOM
+        })
+        statusDot = dot
+
         bubbleParams = WindowManager.LayoutParams(
             size, size, overlayType(),
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = (resources.displayMetrics.widthPixels * 0.78f).toInt()
-            y = (resources.displayMetrics.heightPixels * 0.35f).toInt()
+            x = (resources.displayMetrics.widthPixels * 0.8f).toInt()
+            y = (resources.displayMetrics.heightPixels * 0.4f).toInt()
         }
         root.setOnTouchListener(DragTouchListener { togglePanel() })
+        root.contentDescription = "OmniControl bubble"
         bubble = root
         windowManager.addView(root, bubbleParams)
     }
 
-    private fun removePanel() {
-        approvalPanelActive = false
-        panel?.let { runCatching { windowManager.removeView(it) } }
-        panel = null
-        panelText = null
+    private fun refreshDot() {
+        val color = when (state.uppercase()) {
+            "WORKING", "DONE" -> Color.rgb(59, 227, 124)
+            "ERROR" -> Color.rgb(255, 122, 122)
+            "WAITING" -> Color.rgb(255, 201, 120)
+            else -> Color.rgb(147, 167, 154)
+        }
+        statusDot?.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(color)
+            setStroke(dp(2), Color.rgb(4, 7, 5))
+        }
     }
 
     private fun togglePanel() {
-        if (approvalPanelActive) return
-        if (panel != null) removePanel() else showStatusPanel()
+        if (approvalId.isNotEmpty()) return
+        if (panel != null) removePanel() else showPanel()
     }
 
-    private fun panelParams(): WindowManager.LayoutParams =
-        WindowManager.LayoutParams(
-            dp(280),
+    private fun removePanel() {
+        panel?.let { runCatching { windowManager.removeView(it) } }
+        panel = null
+        panelText = null
+        panelState = null
+        panelTitle = null
+        panelMeta = null
+        panelError = null
+        progress = null
+        approvalBox = null
+        approvalText = null
+    }
+
+    private fun panelParams(): WindowManager.LayoutParams {
+        val width = dp(300)
+        val maxX = (resources.displayMetrics.widthPixels - width - dp(8)).coerceAtLeast(0)
+        val maxY = (resources.displayMetrics.heightPixels - dp(400)).coerceAtLeast(0)
+        return WindowManager.LayoutParams(
+            width,
             WindowManager.LayoutParams.WRAP_CONTENT,
             overlayType(),
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = bubbleParams.x.coerceAtMost(resources.displayMetrics.widthPixels - dp(290)).coerceAtLeast(0)
-            y = (bubbleParams.y + dp(62)).coerceAtMost(resources.displayMetrics.heightPixels - dp(150))
+            x = bubbleParams?.x?.coerceAtMost(maxX) ?: dp(16)
+            y = ((bubbleParams?.y ?: dp(16)) + dp(64)).coerceIn(0, maxY)
         }
-
-    private fun showStatusPanel() {
-        if (approvalPanelActive) return
-        panelText?.let {
-            it.text = getString(R.string.bubble_status_format, currentClientName, currentStatus)
-            return
-        }
-        removePanel()
-        val card = TextView(this).apply {
-            text = getString(R.string.bubble_status_format, currentClientName, currentStatus)
-            textSize = 13f
-            setTextColor(Color.WHITE)
-            setPadding(dp(16), dp(14), dp(16), dp(14))
-            background = panelBackground()
-            elevation = 16f
-        }
-        panel = card
-        panelText = card
-        windowManager.addView(card, panelParams())
     }
 
-    private fun showApprovalPanel(approvalId: String, description: String) {
+    private fun showPanel() {
         removePanel()
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(14), dp(16), dp(14))
             background = panelBackground()
             elevation = 20f
+            layoutParams = panelParams()
         }
-        card.addView(TextView(this).apply {
-            text = getString(R.string.bubble_approval_title)
-            textSize = 13f
+
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        header.addView(TextView(this).apply {
+            text = initials(clientName)
+            textSize = 11f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.rgb(40, 232, 121))
+            gravity = Gravity.CENTER
+            setTextColor(Color.rgb(4, 21, 11))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.rgb(59, 227, 124))
+            }
+        }, LinearLayout.LayoutParams(dp(30), dp(30)))
+        header.addView(TextView(this).apply {
+            text = clientName
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.rgb(237, 245, 239))
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginStart = dp(10)
         })
-        card.addView(TextView(this).apply {
-            text = description
-            textSize = 13f
-            setTextColor(Color.WHITE)
-            setPadding(0, dp(10), 0, dp(12))
+        header.addView(TextView(this).apply {
+            text = getString(R.string.bubble_close)
+            textSize = 9f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.rgb(147, 167, 154))
+            setPadding(dp(8), dp(8), dp(4), dp(8))
+            setOnClickListener { removePanel() }
         })
-        val buttons = LinearLayout(this).apply {
+        card.addView(header)
+
+        val statusLine = TextView(this).apply {
+            textSize = 9f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.rgb(59, 227, 124))
+            setPadding(0, dp(10), 0, 0)
+        }
+        panelState = statusLine
+        card.addView(statusLine)
+
+        panelTitle = TextView(this).apply {
+            textSize = 16f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.rgb(237, 245, 239))
+        }
+        card.addView(panelTitle)
+
+        panelMeta = TextView(this).apply {
+            textSize = 11f
+            setTextColor(Color.rgb(147, 167, 154))
+        }
+        card.addView(panelMeta)
+
+        progress = ProgressBarView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(5)
+            ).apply { topMargin = dp(8) }
+        }
+        card.addView(progress)
+
+        panelText = TextView(this).apply {
+            textSize = 12f
+            setTextColor(Color.rgb(237, 245, 239))
+            setPadding(0, dp(8), 0, 0)
+        }
+        card.addView(panelText)
+
+        panelError = TextView(this).apply {
+            textSize = 11f
+            setTextColor(Color.rgb(255, 122, 122))
+            setPadding(0, dp(6), 0, 0)
+            visibility = View.GONE
+        }
+        card.addView(panelError)
+
+        approvalBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(12), 0, 0)
+            visibility = View.GONE
+        }
+        approvalBox?.addView(TextView(this).apply {
+            text = getString(R.string.bubble_approval_title)
+            textSize = 10f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.rgb(255, 201, 120))
+        })
+        approvalText = TextView(this).apply {
+            textSize = 12f
+            setTextColor(Color.rgb(237, 245, 239))
+            setPadding(0, dp(6), 0, dp(10))
+        }
+        approvalBox?.addView(approvalText)
+        approvalBox?.addView(approvalButtons())
+        card.addView(approvalBox)
+
+        card.addView(actionRow())
+
+        panel = card
+        refreshPanel()
+        refreshDot()
+        windowManager.addView(card, card.layoutParams)
+    }
+
+    private fun approvalButtons(): View {
+        val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.END
         }
-        buttons.addView(Button(this).apply {
-            text = getString(R.string.bubble_deny)
-            setOnClickListener {
-                val resolved = ActionApprovalManager.resolve(approvalId, false)
-                removePanel()
-                currentStatus = if (resolved) "DENIED\nAction was not performed" else "EXPIRED\nApproval request is no longer active"
-                showStatusPanel()
-            }
+        row.addView(panelButton(getString(R.string.bubble_deny), danger = true) {
+            val id = approvalId
+            val resolved = id.isNotEmpty() && ActionApprovalManager.resolve(id, false)
+            approvalId = ""
+            state = if (resolved) "DENIED" else "EXPIRED"
+            message = if (resolved) "The action was not performed" else "The approval request expired"
+            refreshPanel()
+            refreshDot()
+            if (resolved) removePanel()
+        }, LinearLayout.LayoutParams(dp(96), dp(40)).apply { marginEnd = dp(8) })
+        row.addView(panelButton(getString(R.string.bubble_approve), danger = false) {
+            val id = approvalId
+            val resolved = id.isNotEmpty() && ActionApprovalManager.resolve(id, true)
+            approvalId = ""
+            state = if (resolved) "APPROVED" else "EXPIRED"
+            message = if (resolved) "Executing the approved action" else "The approval request expired"
+            refreshPanel()
+            refreshDot()
+            if (resolved) removePanel()
+        }, LinearLayout.LayoutParams(dp(120), dp(40)))
+        return row
+    }
+
+    private fun actionRow(): View {
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(12), 0, 0)
+        }
+        val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        top.addView(panelButton("DRAW", danger = false) {
+            removePanel()
+            runCatching { DrawingOverlayService.start(this@FloatingControlService) }
+            state = "DRAWING"
+            message = "Draw on the screen, then tap DONE"
+            refreshDot()
+        }, LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(8) })
+        top.addView(panelButton("OPEN APP", danger = false) {
+            removePanel()
+            startActivity(Intent(this@FloatingControlService, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            })
+            state = "READY"
+            message = "Waiting for an AI client"
+            refreshDot()
+        }, LinearLayout.LayoutParams(0, dp(40), 1f))
+        column.addView(top)
+        column.addView(panelButton("STOP ALL TASKS", danger = true) {
+            McpServerService.emergencyStop()
+            removePanel()
+            state = "STOPPED"
+            message = "All tasks cancelled. Remote control is off."
+            refreshDot()
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40)).apply {
+            topMargin = dp(8)
         })
-        buttons.addView(Button(this).apply {
-            text = getString(R.string.bubble_approve)
-            setTextColor(Color.rgb(4, 16, 8))
-            setBackgroundColor(Color.rgb(40, 232, 121))
-            setOnClickListener {
-                val resolved = ActionApprovalManager.resolve(approvalId, true)
-                removePanel()
-                currentStatus = if (resolved) "APPROVED\nExecuting requested action" else "EXPIRED\nApproval request is no longer active"
-                showStatusPanel()
+        return column
+    }
+
+    private fun panelButton(label: String, danger: Boolean, onClick: () -> Unit): Button =
+        Button(this).apply {
+            text = label
+            textSize = 10f
+            isAllCaps = false
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(if (danger) Color.rgb(255, 122, 122) else Color.rgb(4, 21, 11))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(10).toFloat()
+                setColor(if (danger) Color.rgb(46, 20, 20) else Color.rgb(59, 227, 124))
+                setStroke(dp(1), if (danger) Color.rgb(120, 50, 50) else Color.rgb(168, 245, 198))
             }
-        })
-        card.addView(buttons)
-        panel = card
-        approvalPanelActive = true
-        windowManager.addView(card, panelParams())
+            setOnClickListener { onClick() }
+        }
+
+    private fun refreshPanel() {
+        val stateLabel = state.uppercase()
+        val color = when (stateLabel) {
+            "WORKING", "DONE", "APPROVED" -> Color.rgb(59, 227, 124)
+            "ERROR", "DENIED" -> Color.rgb(255, 122, 122)
+            "WAITING", "EXPIRED" -> Color.rgb(255, 201, 120)
+            else -> Color.rgb(147, 167, 154)
+        }
+        panelState?.apply {
+            text = stateLabel
+            setTextColor(color)
+        }
+        panelTitle?.text = when {
+            taskTitle.isNotBlank() -> taskTitle
+            stateLabel == "READY" -> "Ready"
+            stateLabel == "DRAWING" -> "Screen drawing"
+            else -> "OmniControl"
+        }
+        panelMeta?.text = buildString {
+            append(if (RelayState.connected) "Relay online" else "Relay offline")
+            if (stepTotal > 0) {
+                append("  ·  Step ")
+                append(stepIndex.coerceAtLeast(1))
+                append(" of ")
+                append(stepTotal)
+                if (percent >= 0) {
+                    append("  ·  ")
+                    append(percent)
+                    append("%")
+                }
+            }
+        }
+        panelText?.text = message.ifBlank { "No message yet." }
+        panelError?.visibility = if (errorText.isNotBlank()) View.VISIBLE else View.GONE
+        panelError?.text = errorText
+        progress?.apply {
+            value = when {
+                percent >= 0 -> percent / 100f
+                stepTotal > 0 -> stepIndex.toFloat() / stepTotal
+                else -> 0f
+            }
+            tint = color
+            visibility = if (stepTotal > 0 || percent > 0) View.VISIBLE else View.GONE
+            invalidate()
+        }
+    }
+
+    private fun showApproval(id: String, description: String) {
+        approvalId = id
+        val hadPanel = panel != null
+        if (!hadPanel) showPanel()
+        approvalText?.text = description
+        approvalBox?.visibility = View.VISIBLE
+        state = "WAITING"
+        message = "Approval needed before the AI continues"
+        panel?.let { card ->
+            // Show the newest request at once.
+            if (card.parent == null) runCatching { windowManager.addView(card, card.layoutParams) }
+        }
+        refreshPanel()
+        refreshDot()
     }
 
     private fun panelBackground() = GradientDrawable().apply {
-        setColor(Color.rgb(12, 28, 18))
-        cornerRadius = dp(18).toFloat()
-        setStroke(dp(1), Color.rgb(40, 120, 70))
+        setColor(Color.rgb(10, 16, 12))
+        cornerRadius = dp(20).toFloat()
+        setStroke(dp(1), Color.rgb(29, 43, 34))
     }
 
     private fun updatePointer(x: Double, y: Double, pressed: Boolean, visible: Boolean) {
@@ -265,8 +520,8 @@ class FloatingControlService : Service() {
         }
         view.background = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
-            setColor(if (pressed) Color.argb(105, 40, 232, 121) else Color.argb(35, 40, 232, 121))
-            setStroke(dp(2), Color.rgb(40, 232, 121))
+            setColor(if (pressed) Color.argb(105, 59, 227, 124) else Color.argb(35, 59, 227, 124))
+            setStroke(dp(2), Color.rgb(59, 227, 124))
         }
         pointerParams?.let { params ->
             params.width = size
@@ -277,7 +532,7 @@ class FloatingControlService : Service() {
         }
     }
 
-    private fun clientInitials(name: String): String = when {
+    private fun initials(name: String): String = when {
         name.contains("chatgpt", ignoreCase = true) -> "GPT"
         name.contains("claude", ignoreCase = true) -> "CL"
         name.contains("gemini", ignoreCase = true) -> "GM"
@@ -300,11 +555,30 @@ class FloatingControlService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     companion object {
-        @Volatile var isRunning: Boolean = false
+        @Volatile
+        var isRunning: Boolean = false
             private set
     }
 
-    /** The bubble root reports performClick so accessibility services see the tap. */
+    /** A simple progress bar without an extra dependency. */
+    private class ProgressBarView(context: Context) : View(context) {
+        var value: Float = 0f
+            set(newValue) {
+                field = newValue
+                invalidate()
+            }
+        var tint: Int = Color.rgb(59, 227, 124)
+        private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+
+        override fun onDraw(canvas: android.graphics.Canvas) {
+            super.onDraw(canvas)
+            paint.color = Color.rgb(17, 26, 20)
+            canvas.drawRoundRect(0f, 0f, width.toFloat(), height.toFloat(), height / 2f, height / 2f, paint)
+            paint.color = tint
+            canvas.drawRoundRect(0f, 0f, width * value.coerceIn(0f, 1f), height.toFloat(), height / 2f, height / 2f, paint)
+        }
+    }
+
     private class BubbleRoot(context: Context) : FrameLayout(context) {
         override fun performClick(): Boolean {
             super.performClick()
@@ -320,12 +594,13 @@ class FloatingControlService : Service() {
         private var dragged = false
 
         override fun onTouch(view: View, event: MotionEvent): Boolean {
+            val params = bubbleParams ?: return false
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
                     downX = event.rawX
                     downY = event.rawY
-                    startX = bubbleParams.x
-                    startY = bubbleParams.y
+                    startX = params.x
+                    startY = params.y
                     dragged = false
                     return true
                 }
@@ -333,14 +608,14 @@ class FloatingControlService : Service() {
                     val dx = (event.rawX - downX).toInt()
                     val dy = (event.rawY - downY).toInt()
                     if (kotlin.math.abs(dx) + kotlin.math.abs(dy) > 8) dragged = true
-                    bubbleParams.x = (startX + dx).coerceIn(0, resources.displayMetrics.widthPixels - view.width)
-                    bubbleParams.y = (startY + dy).coerceAtLeast(0)
-                    windowManager.updateViewLayout(view, bubbleParams)
+                    params.x = (startX + dx).coerceIn(0, resources.displayMetrics.widthPixels - view.width)
+                    params.y = (startY + dy).coerceAtLeast(0)
+                    windowManager.updateViewLayout(view, params)
+                    panel?.let { runCatching { windowManager.updateViewLayout(it, panelParams()) } }
                     return true
                 }
                 MotionEvent.ACTION_UP -> {
                     if (!dragged) {
-                        // Report the click to accessibility services, then open the panel.
                         view.performClick()
                         onTap()
                     }

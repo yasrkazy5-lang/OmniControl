@@ -233,6 +233,24 @@ object McpToolCatalog {
             "Lists tasks kept in durable storage with their status and progress.",
             obj()
         ))
+        // ---- screen drawing ----
+        tools.put(tool(
+            "omnicontrol_read_drawing",
+            "Returns the user's latest drawing annotations with their meaning: a circle or box around a button selects that element, an arrow reports its direction and the element near its head, and a select point names the element under it. Read-only. Never sends a touch.",
+            obj()
+        ))
+        tools.put(tool(
+            "omnicontrol_draw_marks",
+            "Shows explanatory marks on the screen above other apps. Each mark has tool (PEN, CIRCLE, RECT, ARROW, SELECT), optional color and width, and points with normalized x and y in 0..1. Visual only: it never taps or changes the app.",
+            obj(
+                "marks" to prop("array")
+                    .put("items", prop("object").put("additionalProperties", true))
+                    .put("minItems", 1)
+                    .put("maxItems", 20)
+            ),
+            required = listOf("marks")
+        ))
+
         // ---- diagnostics ----
         tools.put(tool(
             "omnicontrol_activity_log",

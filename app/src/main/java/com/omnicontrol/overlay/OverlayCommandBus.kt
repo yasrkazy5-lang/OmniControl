@@ -17,12 +17,26 @@ object OverlayCommandBus {
         )
     }
 
-    fun publishStatus(context: Context, state: String, message: String) {
+    fun publishStatus(
+        context: Context,
+        state: String,
+        message: String,
+        title: String = "",
+        step: Int = 0,
+        total: Int = 0,
+        percent: Int = -1,
+        error: String = ""
+    ) {
         context.sendBroadcast(
             Intent(ACTION_STATUS)
                 .setPackage(context.packageName)
                 .putExtra("state", state.take(40))
                 .putExtra("message", message.take(240))
+                .putExtra("title", title.take(80))
+                .putExtra("step", step)
+                .putExtra("total", total)
+                .putExtra("percent", percent)
+                .putExtra("error", error.take(240))
         )
     }
 

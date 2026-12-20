@@ -60,6 +60,14 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Maintains a user-requested floating control bubble over other apps" />
         </service>
+        <service
+            android:name=".drawing.DrawingOverlayService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="User-requested drawing layer over other apps for marking screen elements" />
+        </service>
         <receiver
             android:name=".mcp.AuthActionReceiver"
             android:exported="false" />

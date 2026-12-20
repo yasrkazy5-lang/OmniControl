@@ -16,12 +16,13 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -51,17 +52,19 @@ import com.omnicontrol.engine.TaskDefinition
 import com.omnicontrol.engine.TaskRun
 import com.omnicontrol.engine.TaskStatus
 import com.omnicontrol.engine.TaskStep
+import com.omnicontrol.drawing.DrawingRepository
 import com.omnicontrol.mcp.ConnectedClient
 import com.omnicontrol.mcp.McpProtocol
 import com.omnicontrol.mcp.PendingAuthRequest
-import com.omnicontrol.mcp.RelayEvent
 import com.omnicontrol.mcp.RelayState
-import com.omnicontrol.mcp.TaskRuntime
 import com.omnicontrol.mcp.TaskApprovalRequiredException
+import com.omnicontrol.mcp.TaskRuntime
 import com.omnicontrol.routines.FileRoutineStore
 import com.omnicontrol.routines.Routine
 import com.omnicontrol.routines.RoutineEditing
 import com.omnicontrol.routines.RoutineValidator
+import com.omnicontrol.security.ApprovalMode
+import com.omnicontrol.security.ApprovalRules
 import com.omnicontrol.security.PreviewApprovalRegistry
 import java.io.File
 import java.text.SimpleDateFormat
@@ -80,7 +83,12 @@ data class OmniUiState(
     val controlEnabled: Boolean,
     val trustedMode: Boolean,
     val confirmConsequential: Boolean,
-    val autoRecovery: Boolean
+    val autoRecovery: Boolean,
+    val approvalMode: ApprovalMode = ApprovalMode.AUTOMATIC,
+    val autoAllowRoutine: Boolean = true,
+    val autoAllowConsequential: Boolean = false,
+    val bubbleRunning: Boolean = false,
+    val drawingRunning: Boolean = false
 )
 
 class OmniActions(
@@ -97,10 +105,27 @@ class OmniActions(
     val onFloatingControl: () -> Unit = {},
     val onTrustedModeChange: (Boolean) -> Unit = {},
     val onConfirmConsequentialChange: (Boolean) -> Unit = {},
-    val onAutoRecoveryChange: (Boolean) -> Unit = {}
+    val onAutoRecoveryChange: (Boolean) -> Unit = {},
+    val onApprovalModeChange: (ApprovalMode) -> Unit = {},
+    val onAutoAllowRoutineChange: (Boolean) -> Unit = {},
+    val onAutoAllowConsequentialChange: (Boolean) -> Unit = {},
+    val onOpenDrawing: () -> Unit = {}
 )
 
 // ----------------------------------------------------------------- dashboard
+
+@Composable
+private fun ScreenColumn(content: @Composable () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(OmniSpacing.lg),
+        verticalArrangement = Arrangement.spacedBy(OmniSpacing.md)
+    ) {
+        content()
+    }
+}
 
 @Composable
 fun HomeScreen(state: OmniUiState, actions: OmniActions, now: Long, open: (String) -> Unit) {
@@ -108,86 +133,160 @@ fun HomeScreen(state: OmniUiState, actions: OmniActions, now: Long, open: (Strin
     val recent = remember(now) { Diagnostics.activityLog(context).list(4) }
     val connected = RelayState.connected
     val pending = RelayState.pending
+    val marks = remember(now) { DrawingRepository.snapshot().size }
+    val taskManager = remember { TaskRuntime.get(context) }
+    val activeTasks = remember(now) { taskManager.counts().optInt("active") }
 
-    Column(
-        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
+    ScreenColumn {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.weight(1f)) {
-                Text("OMNICONTROL", color = OmniColor.Accent, fontSize = 19.sp, fontWeight = FontWeight.Black, letterSpacing = 1.sp)
-                Text("SECURE DEVICE CONTROL · v${OmniVersion.NAME}", color = OmniColor.Muted, fontSize = 9.sp, letterSpacing = 1.2.sp)
+                Text(
+                    "OMNICONTROL",
+                    color = OmniColor.Accent,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, letterSpacing = 1.6.sp)
+                )
+                Text(
+                    "Device control",
+                    color = OmniColor.Text,
+                    style = MaterialTheme.typography.headlineMedium
+                )
             }
             StatusPill(
-                if (connected) "RELAY ONLINE" else if (RelayState.connecting) "CONNECTING" else "RELAY OFFLINE",
+                if (connected) "Online" else if (RelayState.connecting) "Connecting" else "Offline",
                 if (connected) OmniColor.Accent else if (RelayState.connecting) OmniColor.Warning else OmniColor.Muted,
                 filled = true
             )
         }
 
         SectionCard {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        if (connected) "Ready for your AI" else if (RelayState.connecting) "Connecting…" else "Relay offline",
-                        color = OmniColor.Text, fontSize = 22.sp, fontWeight = FontWeight.Bold
-                    )
-                    Text(state.deviceId, color = OmniColor.Muted, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
-                }
-                StatusPill(if (state.controlEnabled) "REMOTE ON" else "REMOTE OFF", if (state.controlEnabled) OmniColor.Accent else OmniColor.Danger, filled = true)
+            Text(
+                if (connected) "Ready for your AI" else if (RelayState.connecting) "Connecting to the relay" else "Relay is offline",
+                color = OmniColor.Text,
+                style = MaterialTheme.typography.headlineLarge
+            )
+            Text(
+                state.deviceId,
+                color = OmniColor.Muted,
+                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(OmniSpacing.sm)) {
+                StatusPill(
+                    if (state.controlEnabled) "Remote on" else "Remote off",
+                    if (state.controlEnabled) OmniColor.Accent else OmniColor.Danger,
+                    filled = true
+                )
+                StatusPill(
+                    if (state.accessibility == "Enabled") "Accessibility on" else "Accessibility off",
+                    if (state.accessibility == "Enabled") OmniColor.AccentSoft else OmniColor.Warning
+                )
             }
             DividerLine()
             KeyValueRow("MCP bridge", state.mcpStatus)
+            KeyValueRow("Approvals", state.approvalMode.label)
             KeyValueRow(
                 "Last sync",
-                if (RelayState.lastSyncAt > 0) relativeTime(RelayState.lastSyncAt, now) else "—",
+                if (RelayState.lastSyncAt > 0) relativeTime(RelayState.lastSyncAt, now) else "Not yet",
                 OmniColor.Muted
             )
             if (RelayState.lastError.isNotBlank()) {
-                Text(RelayState.lastError, color = OmniColor.Warning, fontSize = 11.sp)
+                Text(RelayState.lastError, color = OmniColor.Warning, style = MaterialTheme.typography.bodySmall)
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OmniButton("COPY MCP URL", actions.onCopyMcp, Modifier.weight(1f), tone = ButtonTone.ACCENT)
-                OmniButton("RECONNECT", actions.onReconnect, Modifier.weight(1f))
+            Row(horizontalArrangement = Arrangement.spacedBy(OmniSpacing.sm)) {
+                OmniButton("Copy MCP URL", actions.onCopyMcp, Modifier.weight(1f), tone = ButtonTone.ACCENT)
+                OmniButton("Reconnect", actions.onReconnect, Modifier.weight(1f))
             }
         }
 
-        if (state.accessibility != "Enabled") {
-            SectionCard(title = "SETUP NEEDED") {
+        if (state.accessibility != "Enabled" || state.overlay != "Granted") {
+            SectionCard(title = "Setup needed") {
                 Text(
-                    "Android Accessibility is not enabled, so screen reading and gestures cannot work.",
-                    color = OmniColor.Text, fontSize = 12.sp
+                    "Screen control needs Android Accessibility. The bubble and drawing need display over other apps.",
+                    color = OmniColor.Text,
+                    style = MaterialTheme.typography.bodyMedium
                 )
-                OmniButton("OPEN ACCESSIBILITY SETTINGS", actions.onAccessibilitySettings, Modifier.fillMaxWidth(), tone = ButtonTone.ACCENT)
+                if (state.accessibility != "Enabled") {
+                    OmniButton("Open accessibility settings", actions.onAccessibilitySettings, Modifier.fillMaxWidth(), tone = ButtonTone.ACCENT)
+                }
+                if (state.overlay != "Granted") {
+                    OmniButton("Grant overlay permission", actions.onFloatingControl, Modifier.fillMaxWidth(), tone = ButtonTone.ACCENT)
+                }
             }
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            StatTile("ACCESSIBILITY", state.accessibility, state.accessibility == "Enabled", Modifier.weight(1f))
-            StatTile("BUBBLE", if (state.overlay == "Granted") "Ready" else state.overlay, state.overlay == "Granted", Modifier.weight(1f))
+        Row(horizontalArrangement = Arrangement.spacedBy(OmniSpacing.sm), modifier = Modifier.fillMaxWidth()) {
+            ActionTile(
+                "AI bubble",
+                if (state.bubbleRunning) "Running" else "Stopped",
+                onClick = actions.onFloatingControl,
+                modifier = Modifier.weight(1f),
+                accent = state.bubbleRunning
+            )
+            ActionTile(
+                "Screen drawing",
+                if (state.drawingRunning) "Drawing" else if (marks > 0) "$marks marks" else "Open",
+                onClick = actions.onOpenDrawing,
+                modifier = Modifier.weight(1f),
+                accent = state.drawingRunning
+            )
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            StatTile("CAPTURE", if (state.captureStatus.startsWith("Running")) "Active" else "Off", state.captureStatus.startsWith("Running"), Modifier.weight(1f))
-            StatTile("TASKS", "${TaskRuntime.get(context).activeCount()} active", TaskRuntime.get(context).activeCount() > 0, Modifier.weight(1f))
+        Row(horizontalArrangement = Arrangement.spacedBy(OmniSpacing.sm), modifier = Modifier.fillMaxWidth()) {
+            StatTile("Tasks", if (activeTasks > 0) "$activeTasks active" else "Idle", activeTasks > 0, Modifier.weight(1f))
+            StatTile(
+                "Capture",
+                if (state.captureStatus.startsWith("Running")) "Active" else "Off",
+                state.captureStatus.startsWith("Running"),
+                Modifier.weight(1f)
+            )
+        }
+
+        SectionCard(
+            title = "Approval system",
+            trailing = {
+                Text(
+                    "CHANGE",
+                    color = OmniColor.Accent,
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.clickable { open("settings") }.padding(4.dp)
+                )
+            }
+        ) {
+            Text(state.approvalMode.label, color = OmniColor.Text, style = MaterialTheme.typography.titleLarge)
+            Text(
+                ApprovalRules(
+                    state.approvalMode,
+                    state.autoAllowRoutine,
+                    state.autoAllowConsequential
+                ).describe(),
+                color = OmniColor.Muted,
+                style = MaterialTheme.typography.bodyMedium
+            )
+            Text(
+                "Sensitive actions always stop for an approval in the bubble.",
+                color = OmniColor.AccentSoft,
+                style = MaterialTheme.typography.bodySmall
+            )
         }
 
         if (pending.isNotEmpty()) {
             PendingRequestsCard(pending, now, RelayState.decidingRequestId, actions)
         }
 
-        SectionCard(title = "QUICK ACTIONS") {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        SectionCard(title = "Quick actions") {
+            Row(horizontalArrangement = Arrangement.spacedBy(OmniSpacing.sm)) {
                 OmniButton(
-                    if (state.captureStatus.startsWith("Running")) "STOP CAPTURE" else "START CAPTURE",
-                    actions.onScreenCapture, Modifier.weight(1f)
+                    if (state.captureStatus.startsWith("Running")) "Stop capture" else "Start capture",
+                    actions.onScreenCapture,
+                    Modifier.weight(1f)
                 )
                 OmniButton(
-                    if (state.overlay == "Granted") "AI BUBBLE" else "GRANT OVERLAY",
-                    actions.onFloatingControl, Modifier.weight(1f), tone = ButtonTone.ACCENT
+                    if (state.overlay == "Granted") "AI bubble" else "Grant overlay",
+                    actions.onFloatingControl,
+                    Modifier.weight(1f),
+                    tone = ButtonTone.ACCENT
                 )
             }
             OmniButton(
-                if (state.controlEnabled) "EMERGENCY STOP" else "ENABLE REMOTE CONTROL",
+                if (state.controlEnabled) "Emergency stop" else "Enable remote control",
                 actions.onToggleControl,
                 Modifier.fillMaxWidth(),
                 tone = if (state.controlEnabled) ButtonTone.DANGER else ButtonTone.ACCENT
@@ -195,14 +294,13 @@ fun HomeScreen(state: OmniUiState, actions: OmniActions, now: Long, open: (Strin
         }
 
         SectionCard(
-            title = "RECENT ACTIVITY",
+            title = "Recent activity",
             trailing = {
                 Text(
                     "VIEW ALL",
                     color = OmniColor.Accent,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.clickable { open("activity") }
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.clickable { open("activity") }.padding(4.dp)
                 )
             }
         ) {
@@ -213,25 +311,9 @@ fun HomeScreen(state: OmniUiState, actions: OmniActions, now: Long, open: (Strin
             }
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-                "CONNECTION",
-                color = OmniColor.Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold,
-                modifier = Modifier
-                    .weight(1f)
-                    .background(OmniColor.Surface, RoundedCornerShape(10.dp))
-                    .clickable { open("connection") }
-                    .padding(12.dp)
-            )
-            Text(
-                "SMART ROUTINES",
-                color = OmniColor.Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold,
-                modifier = Modifier
-                    .weight(1f)
-                    .background(OmniColor.Surface, RoundedCornerShape(10.dp))
-                    .clickable { open("routines") }
-                    .padding(12.dp)
-            )
+        Row(horizontalArrangement = Arrangement.spacedBy(OmniSpacing.sm)) {
+            OmniButton("Connection", { open("connection") }, Modifier.weight(1f), tone = ButtonTone.GHOST)
+            OmniButton("Smart routines", { open("routines") }, Modifier.weight(1f), tone = ButtonTone.GHOST)
         }
     }
 }
@@ -243,33 +325,40 @@ fun PendingRequestsCard(
     decidingRequestId: String,
     actions: OmniActions
 ) {
-    SectionCard(title = "CONNECTION REQUESTS") {
+    SectionCard(title = "Connection requests") {
         pending.forEachIndexed { index, request ->
             if (index > 0) DividerLine()
-            Text("${request.clientName} wants to connect", color = OmniColor.Text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-            Text("Match this code with the browser page", color = OmniColor.Muted, fontSize = 11.sp)
+            Text("${request.clientName} wants to connect", color = OmniColor.Text, style = MaterialTheme.typography.titleMedium)
+            Text("Match this code with the browser page", color = OmniColor.Muted, style = MaterialTheme.typography.bodySmall)
             Text(
-                request.verificationCode.ifBlank { "—" },
-                color = OmniColor.Accent, fontSize = 26.sp, fontWeight = FontWeight.Black,
-                fontFamily = FontFamily.Monospace, letterSpacing = 4.sp
+                request.verificationCode.ifBlank { "------" },
+                color = OmniColor.Accent,
+                fontSize = 28.sp,
+                fontWeight = FontWeight.Black,
+                fontFamily = FontFamily.Monospace,
+                letterSpacing = 5.sp
             )
             val remaining = (request.expiresAt - now).coerceAtLeast(0)
             Text(
-                if (remaining > 0) "Expires in ${remaining / 60000}:${(remaining % 60000 / 1000).toString().padStart(2, '0')}"
-                else "Expired — the server will close it",
+                if (remaining > 0) {
+                    "Expires in ${remaining / 60000}:${(remaining % 60000 / 1000).toString().padStart(2, '0')}"
+                } else {
+                    "Expired. The server will close it."
+                },
                 color = if (remaining > 20000) OmniColor.Muted else OmniColor.Warning,
-                fontSize = 11.sp
+                style = MaterialTheme.typography.bodySmall
             )
             val busy = decidingRequestId == request.id
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(OmniSpacing.sm)) {
                 OmniButton(
-                    if (busy) "WORKING…" else "APPROVE",
+                    if (busy) "Working" else "Approve",
                     { actions.onApprove(request.id) },
                     Modifier.weight(1f),
                     enabled = !busy && remaining > 0,
-                    tone = ButtonTone.ACCENT
+                    tone = ButtonTone.ACCENT,
+                    loading = busy
                 )
-                OmniButton("DENY", { actions.onDeny(request.id) }, Modifier.weight(1f), enabled = !busy, tone = ButtonTone.DANGER)
+                OmniButton("Deny", { actions.onDeny(request.id) }, Modifier.weight(1f), enabled = !busy, tone = ButtonTone.DANGER)
             }
         }
     }
@@ -279,67 +368,75 @@ fun PendingRequestsCard(
 
 @Composable
 fun ConnectionScreen(state: OmniUiState, actions: OmniActions, now: Long, onBack: () -> Unit) {
-    Column(
-        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        ScreenHeader("Connection", "MCP RELAY AND CLIENTS", onBack)
+    ScreenColumn {
+        ScreenHeader("Connection", "MCP relay and clients", onBack)
 
-        SectionCard(title = "MCP ENDPOINT") {
-            Text("Device identity", color = OmniColor.Muted, fontSize = 11.sp)
-            Text(state.deviceId, color = OmniColor.Text, fontSize = 16.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
-            Text("MCP server URL", color = OmniColor.Muted, fontSize = 11.sp)
-            Text(state.mcpUrl, color = OmniColor.Text, fontSize = 11.sp)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OmniButton("COPY URL", actions.onCopyMcp, Modifier.weight(1f), tone = ButtonTone.ACCENT)
-                OmniButton("COPY NAME", actions.onCopyName, Modifier.weight(1f))
+        SectionCard(title = "MCP endpoint") {
+            Text("Device identity", color = OmniColor.Muted, style = MaterialTheme.typography.bodySmall)
+            Text(
+                state.deviceId,
+                color = OmniColor.Text,
+                style = MaterialTheme.typography.titleMedium.copy(fontFamily = FontFamily.Monospace)
+            )
+            Text("MCP server URL", color = OmniColor.Muted, style = MaterialTheme.typography.bodySmall)
+            Text(state.mcpUrl, color = OmniColor.Text, style = MaterialTheme.typography.bodySmall)
+            Row(horizontalArrangement = Arrangement.spacedBy(OmniSpacing.sm)) {
+                OmniButton("Copy URL", actions.onCopyMcp, Modifier.weight(1f), tone = ButtonTone.ACCENT)
+                OmniButton("Copy name", actions.onCopyName, Modifier.weight(1f))
             }
             Text(
                 "1. Add the URL in ChatGPT as a connector.\n2. Approve the request in OmniControl.\n3. No token to copy.",
-                color = OmniColor.Muted, fontSize = 11.sp
+                color = OmniColor.Muted,
+                style = MaterialTheme.typography.bodySmall
             )
         }
 
-        SectionCard(title = "RELAY HEALTH") {
-            KeyValueRow("Transport", if (RelayState.connected) "Connected" else if (RelayState.connecting) "Connecting…" else "Offline")
+        SectionCard(title = "Relay health") {
+            KeyValueRow("Transport", if (RelayState.connected) "Connected" else if (RelayState.connecting) "Connecting" else "Offline")
             KeyValueRow("Device registered", if (RelayState.registered) "Yes" else "No")
             KeyValueRow(
                 "Backend",
                 when (RelayState.backendReachable) {
                     true -> "Online" + if (RelayState.backendVersion.isNotBlank()) " v${RelayState.backendVersion}" else ""
                     false -> "Unreachable"
-                    null -> "Checking…"
+                    null -> "Checking"
                 }
             )
-            KeyValueRow("Last sync", if (RelayState.lastSyncAt > 0) relativeTime(RelayState.lastSyncAt, now) else "—")
+            KeyValueRow("Last sync", if (RelayState.lastSyncAt > 0) relativeTime(RelayState.lastSyncAt, now) else "Not yet")
             KeyValueRow("Android Keystore", state.keyStatus)
-            if (RelayState.lastError.isNotBlank()) Text(RelayState.lastError, color = OmniColor.Warning, fontSize = 11.sp)
-            OmniButton("RECONNECT RELAY", actions.onReconnect, Modifier.fillMaxWidth())
+            if (RelayState.lastError.isNotBlank()) {
+                Text(RelayState.lastError, color = OmniColor.Warning, style = MaterialTheme.typography.bodySmall)
+            }
+            OmniButton("Reconnect relay", actions.onReconnect, Modifier.fillMaxWidth())
         }
 
         PendingRequestsCard(RelayState.pending, now, RelayState.decidingRequestId, actions)
 
-        SectionCard(title = "CONNECTED CLIENTS") {
+        SectionCard(title = "Connected clients") {
             if (RelayState.clients.isEmpty()) {
                 EmptyState("No AI client is connected to this device.")
             } else {
                 RelayState.clients.forEach { client -> ClientRow(client, actions) }
-                OmniButton("DISCONNECT ALL CLIENTS", actions.onDisconnectAll, Modifier.fillMaxWidth(), tone = ButtonTone.DANGER)
-                Text("Disconnecting revokes access and refresh tokens immediately.", color = OmniColor.Muted, fontSize = 10.sp)
+                OmniButton("Disconnect all clients", actions.onDisconnectAll, Modifier.fillMaxWidth(), tone = ButtonTone.DANGER)
+                Text(
+                    "Disconnecting revokes access and refresh tokens immediately.",
+                    color = OmniColor.Muted,
+                    style = MaterialTheme.typography.bodySmall
+                )
             }
         }
 
-        SectionCard(title = "CONNECTION HISTORY") {
+        SectionCard(title = "Connection history") {
             if (RelayState.history.isEmpty()) {
                 EmptyState("No connection events yet.")
             } else {
                 RelayState.history.take(12).forEach { event ->
                     Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(event.title, color = OmniColor.Text, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            Text(event.detail, color = OmniColor.Muted, fontSize = 11.sp)
+                            Text(event.title, color = OmniColor.Text, style = MaterialTheme.typography.titleMedium)
+                            Text(event.detail, color = OmniColor.Muted, style = MaterialTheme.typography.bodySmall)
                         }
-                        Text(formatClock(event.timestamp), color = OmniColor.Muted, fontSize = 10.sp)
+                        Text(formatClock(event.timestamp), color = OmniColor.Faint, style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }
@@ -352,15 +449,15 @@ private fun ClientRow(client: ConnectedClient, actions: OmniActions) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(OmniColor.SurfaceHigh, RoundedCornerShape(12.dp))
-            .padding(12.dp),
+            .background(OmniColor.SurfaceHigh, OmniShapeSmall)
+            .padding(OmniSpacing.md),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        Text(client.name, color = OmniColor.Text, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-        Text("Scopes: ${client.scopes.joinToString(", ").ifBlank { "mcp" }}", color = OmniColor.Muted, fontSize = 11.sp)
-        Text("Access tokens: ${client.accessTokens} · Refresh: ${client.refreshSessions}", color = OmniColor.Muted, fontSize = 11.sp)
-        Text("Connected: ${formatDateTime(client.connectedAt)}", color = OmniColor.Muted, fontSize = 11.sp)
-        OmniButton("DISCONNECT", { actions.onDisconnectClient(client.clientId) }, Modifier.fillMaxWidth())
+        Text(client.name, color = OmniColor.Text, style = MaterialTheme.typography.titleMedium)
+        Text("Scopes: ${client.scopes.joinToString(", ").ifBlank { "mcp" }}", color = OmniColor.Muted, style = MaterialTheme.typography.bodySmall)
+        Text("Access tokens: ${client.accessTokens}. Refresh: ${client.refreshSessions}.", color = OmniColor.Muted, style = MaterialTheme.typography.bodySmall)
+        Text("Connected: ${formatDateTime(client.connectedAt)}", color = OmniColor.Muted, style = MaterialTheme.typography.bodySmall)
+        OmniButton("Disconnect", { actions.onDisconnectClient(client.clientId) }, Modifier.fillMaxWidth())
     }
 }
 
@@ -373,25 +470,33 @@ fun TasksScreen(now: Long, openRoutines: () -> Unit, onBack: () -> Unit) {
     val tasks = remember(now) { manager.list().take(20) }
     val counts = remember(now) { manager.counts() }
 
-    Column(
-        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        ScreenHeader("Tasks", "LONG-RUNNING ACTIONS", onBack)
-
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            StatTile("ACTIVE", "${counts.optInt("active")}", counts.optInt("active") > 0, Modifier.weight(1f))
-            StatTile("COMPLETED", "${counts.optInt("completed")}", false, Modifier.weight(1f))
-            StatTile("FAILED", "${counts.optInt("failed")}", counts.optInt("failed") > 0, Modifier.weight(1f))
+    ScreenColumn {
+        ScreenHeader("Tasks", "Long running actions", onBack) {
+            StatusPill(
+                if (counts.optInt("active") > 0) "${counts.optInt("active")} running" else "Idle",
+                if (counts.optInt("active") > 0) OmniColor.Accent else OmniColor.Muted
+            )
         }
 
-        SectionCard(title = "SMART ROUTINES") {
-            Text("Save a task as a reusable sequence, review it, then run it again.", color = OmniColor.Muted, fontSize = 12.sp)
-            OmniButton("OPEN ROUTINES", openRoutines, Modifier.fillMaxWidth(), tone = ButtonTone.ACCENT)
+        Row(horizontalArrangement = Arrangement.spacedBy(OmniSpacing.sm)) {
+            StatTile("Active", "${counts.optInt("active")}", counts.optInt("active") > 0, Modifier.weight(1f))
+            StatTile("Completed", "${counts.optInt("completed")}", false, Modifier.weight(1f))
+            StatTile("Failed", "${counts.optInt("failed")}", counts.optInt("failed") > 0, Modifier.weight(1f))
+        }
+
+        SectionCard(title = "Smart routines") {
+            Text(
+                "Save a task as a reusable sequence, review it, then run it again.",
+                color = OmniColor.Muted,
+                style = MaterialTheme.typography.bodyMedium
+            )
+            OmniButton("Open routines", openRoutines, Modifier.fillMaxWidth(), tone = ButtonTone.ACCENT)
         }
 
         if (tasks.isEmpty()) {
-            SectionCard(title = "TASK HISTORY") { EmptyState("No tasks yet. The AI can start one, or you can run a routine.") }
+            SectionCard(title = "Task history") {
+                EmptyState("No tasks yet. The AI can start one, or you can run a routine.")
+            }
         } else {
             tasks.forEach { run -> TaskCard(run, manager, now) }
         }
@@ -404,28 +509,32 @@ private fun TaskCard(run: TaskRun, manager: com.omnicontrol.mcp.TaskManager, now
     SectionCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(modifier = Modifier.weight(1f)) {
-                Text(run.definition.title.ifBlank { "Untitled task" }, color = OmniColor.Text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                 Text(
-                    "${run.completedSteps}/${run.definition.steps.size} steps · ${relativeTime(run.updatedAt, now)}",
-                    color = OmniColor.Muted, fontSize = 11.sp
+                    run.definition.title.ifBlank { "Untitled task" },
+                    color = OmniColor.Text,
+                    style = MaterialTheme.typography.titleMedium
+                )
+                Text(
+                    "${run.completedSteps}/${run.definition.steps.size} steps. ${relativeTime(run.updatedAt, now)}.",
+                    color = OmniColor.Muted,
+                    style = MaterialTheme.typography.bodySmall
                 )
             }
             StatusPill(run.status.name, statusColor(run.status), filled = true)
         }
-        LinearProgressIndicator(
-            progress = { run.progressPercent / 100f },
-            modifier = Modifier.fillMaxWidth().height(5.dp),
-            color = statusColor(run.status),
-            trackColor = OmniColor.SurfaceHigh
-        )
-        Text(run.lastMessage.ifBlank { "—" }, color = OmniColor.Muted, fontSize = 11.sp)
+        ProgressTrack(run.progressPercent / 100f, statusColor(run.status))
+        Text(run.lastMessage.ifBlank { "No message yet." }, color = OmniColor.Muted, style = MaterialTheme.typography.bodySmall)
         if (run.lastFailure.name != "NONE") {
-            Text(run.lastFailure.name.replace('_', ' ').lowercase(), color = OmniColor.Warning, fontSize = 10.sp)
+            Text(
+                run.lastFailure.name.replace('_', ' ').lowercase().replaceFirstChar { it.uppercase() },
+                color = OmniColor.Warning,
+                style = MaterialTheme.typography.bodySmall
+            )
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(OmniSpacing.sm)) {
             if (run.status == TaskStatus.PENDING) {
                 OmniButton(
-                    "RESUME",
+                    "Resume",
                     {
                         val result = manager.resume(run.definition.taskId)
                         Toast.makeText(
@@ -440,7 +549,7 @@ private fun TaskCard(run: TaskRun, manager: com.omnicontrol.mcp.TaskManager, now
             }
             if (run.status == TaskStatus.RUNNING || run.status == TaskStatus.PENDING) {
                 OmniButton(
-                    "CANCEL",
+                    "Cancel",
                     {
                         manager.cancel(run.definition.taskId)
                         Toast.makeText(context, "Task cancelled", Toast.LENGTH_SHORT).show()
@@ -472,34 +581,30 @@ fun ActivityScreen(now: Long) {
         }
     }
 
-    Column(
-        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
+    ScreenColumn {
         ScreenHeader(
             "Activity",
-            "PRIVACY-SAFE OPERATION HISTORY",
+            "Privacy safe operation history",
             trailing = {
                 Text(
                     "CLEAR",
                     color = OmniColor.Muted,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.labelSmall,
                     modifier = Modifier.clickable { confirmClear = true }.padding(6.dp)
                 )
             }
         )
 
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            FilterChip("ALL", filter == "all") { filter = "all" }
-            FilterChip("SUCCESS", filter == "success") { filter = "success" }
-            FilterChip("FAILED", filter == "failure") { filter = "failure" }
-            FilterChip("CANCELLED", filter == "cancelled") { filter = "cancelled" }
+            FilterChip("All", filter == "all") { filter = "all" }
+            FilterChip("Success", filter == "success") { filter = "success" }
+            FilterChip("Failed", filter == "failure") { filter = "failure" }
+            FilterChip("Cancelled", filter == "cancelled") { filter = "cancelled" }
         }
 
-        SectionCard(title = "${entries.size} ENTRIES") {
+        SectionCard(title = "${entries.size} entries") {
             if (entries.isEmpty()) {
-                EmptyState("No entries for this filter. The AI's actions appear here with their result.")
+                EmptyState("No entries for this filter. Actions appear here with their result.")
             } else {
                 entries.forEachIndexed { index, entry ->
                     if (index > 0) DividerLine()
@@ -509,7 +614,8 @@ fun ActivityScreen(now: Long) {
         }
         Text(
             "Typed text, passwords and message contents are never written to this log. The newest 500 entries are kept.",
-            color = OmniColor.Muted, fontSize = 10.sp
+            color = OmniColor.Faint,
+            style = MaterialTheme.typography.bodySmall
         )
     }
 
@@ -517,7 +623,7 @@ fun ActivityScreen(now: Long) {
         AlertDialog(
             onDismissRequest = { confirmClear = false },
             title = { Text("Clear the activity log?") },
-            text = { Text("This removes the local operation history. It does not change any task or setting.") },
+            text = { Text("This removes the local operation history. It does not change a task or a setting.") },
             confirmButton = {
                 TextButton(onClick = {
                     log.clear()
@@ -536,32 +642,31 @@ fun ActivityScreen(now: Long) {
 private fun FilterChip(label: String, selected: Boolean, onClick: () -> Unit) {
     Box(
         modifier = Modifier
-            .background(if (selected) OmniColor.AccentDim else OmniColor.Surface, RoundedCornerShape(50))
-            .border(1.dp, if (selected) OmniColor.Accent.copy(alpha = 0.5f) else OmniColor.Border, RoundedCornerShape(50))
+            .background(if (selected) OmniColor.AccentDim else OmniColor.Surface, CircleShape)
+            .border(1.dp, if (selected) OmniColor.Accent.copy(alpha = 0.45f) else OmniColor.Border, CircleShape)
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 5.dp)
+            .padding(horizontal = 12.dp, vertical = 6.dp)
     ) {
-        Text(label, color = if (selected) OmniColor.AccentSoft else OmniColor.Muted, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+        Text(
+            label.uppercase(),
+            color = if (selected) OmniColor.AccentSoft else OmniColor.Muted,
+            style = MaterialTheme.typography.labelSmall
+        )
     }
 }
 
 @Composable
 private fun ActivityRow(entry: ActivityEntry, now: Long, detailed: Boolean = false) {
     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
-        Box(
-            Modifier
-                .padding(top = 5.dp)
-                .size(7.dp)
-                .background(outcomeColor(entry.outcome), RoundedCornerShape(50))
-        )
+        Box(Modifier.padding(top = 6.dp).size(6.dp).background(outcomeColor(entry.outcome), CircleShape))
         Spacer(Modifier.size(10.dp))
-        Column(modifier = Modifier.weight(1f)) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                Text(entry.action, color = OmniColor.Text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                Text(relativeTime(entry.timestamp, now), color = OmniColor.Muted, fontSize = 10.sp)
+                Text(entry.action, color = OmniColor.Text, style = MaterialTheme.typography.titleMedium)
+                Text(relativeTime(entry.timestamp, now), color = OmniColor.Faint, style = MaterialTheme.typography.bodySmall)
             }
             if (entry.target.isNotBlank()) {
-                Text(entry.target, color = OmniColor.Muted, fontSize = 11.sp)
+                Text(entry.target, color = OmniColor.Muted, style = MaterialTheme.typography.bodySmall)
             }
             if (detailed) {
                 val parts = buildList {
@@ -569,8 +674,10 @@ private fun ActivityRow(entry: ActivityEntry, now: Long, detailed: Boolean = fal
                     add("${entry.durationMs} ms")
                     if (entry.taskId.isNotBlank()) add(entry.taskId)
                 }
-                Text(parts.joinToString(" · "), color = outcomeColor(entry.outcome), fontSize = 10.sp)
-                if (entry.detail.isNotBlank()) Text(entry.detail, color = OmniColor.Muted, fontSize = 10.sp)
+                Text(parts.joinToString(" · "), color = outcomeColor(entry.outcome), style = MaterialTheme.typography.bodySmall)
+                if (entry.detail.isNotBlank()) {
+                    Text(entry.detail, color = OmniColor.Faint, style = MaterialTheme.typography.bodySmall)
+                }
             }
         }
     }
@@ -588,14 +695,12 @@ fun DoctorScreen(now: Long) {
     val failures = remember(now) { monitor.recurringFailures() }
     val recommendations = remember(now) { monitor.recommendations() }
 
-    Column(
-        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        ScreenHeader("Performance Doctor", "MEASURED ON THIS PHONE", trailing = {
+    ScreenColumn {
+        ScreenHeader("Performance doctor", "Measured on this phone", trailing = {
             Text(
                 "CLEAR",
-                color = OmniColor.Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                color = OmniColor.Muted,
+                style = MaterialTheme.typography.labelSmall,
                 modifier = Modifier.clickable {
                     Diagnostics.clearPerformance(context)
                     Toast.makeText(context, "Measurements cleared", Toast.LENGTH_SHORT).show()
@@ -603,13 +708,13 @@ fun DoctorScreen(now: Long) {
             )
         })
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            StatTile("SAMPLES", "$samples", samples > 0, Modifier.weight(1f))
-            StatTile("SLOW", "${slow.size}", slow.isNotEmpty(), Modifier.weight(1f))
-            StatTile("FAILING", "${failures.size}", failures.isNotEmpty(), Modifier.weight(1f))
+        Row(horizontalArrangement = Arrangement.spacedBy(OmniSpacing.sm)) {
+            StatTile("Samples", "$samples", samples > 0, Modifier.weight(1f))
+            StatTile("Slow", "${slow.size}", slow.isNotEmpty(), Modifier.weight(1f))
+            StatTile("Failing", "${failures.size}", failures.isNotEmpty(), Modifier.weight(1f))
         }
 
-        SectionCard(title = "OPERATIONS") {
+        SectionCard(title = "Operations") {
             if (stats.isEmpty()) {
                 EmptyState("No measurements yet. Run a tool from the AI client.")
             } else {
@@ -617,7 +722,7 @@ fun DoctorScreen(now: Long) {
             }
         }
 
-        SectionCard(title = "RECOMMENDATIONS") {
+        SectionCard(title = "Recommendations") {
             recommendations.forEach { item ->
                 val color = when (item.severity) {
                     "critical" -> OmniColor.Danger
@@ -625,17 +730,18 @@ fun DoctorScreen(now: Long) {
                     else -> OmniColor.Info
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(item.title, color = color, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    Text(item.detail, color = OmniColor.Muted, fontSize = 11.sp)
+                    Text(item.title, color = color, style = MaterialTheme.typography.titleMedium)
+                    Text(item.detail, color = OmniColor.Muted, style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
 
-        SectionCard(title = "WHAT IS NOT MEASURED") {
+        SectionCard(title = "What is not measured") {
             Text(
-                "Relay and network latency are not visible on the phone. Only local request handling is measured: " +
+                "Relay and network latency are not visible on the phone. Only local request handling is measured, " +
                     "from the loopback endpoint to the reply. Durations are real samples, not estimates.",
-                color = OmniColor.Muted, fontSize = 11.sp
+                color = OmniColor.Muted,
+                style = MaterialTheme.typography.bodySmall
             )
         }
     }
@@ -645,13 +751,13 @@ fun DoctorScreen(now: Long) {
 private fun OperationRow(stat: OperationStats) {
     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(stat.operation, color = OmniColor.Text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-            Text("${stat.count} calls", color = OmniColor.Muted, fontSize = 10.sp)
+            Text(stat.operation, color = OmniColor.Text, style = MaterialTheme.typography.titleMedium)
+            Text("${stat.count} calls", color = OmniColor.Faint, style = MaterialTheme.typography.bodySmall)
         }
         Text(
-            "p50 ${stat.p50Ms} ms · p95 ${stat.p95Ms} ms · max ${stat.maxMs} ms · ${stat.failures} failed",
+            "p50 ${stat.p50Ms} ms. p95 ${stat.p95Ms} ms. max ${stat.maxMs} ms. ${stat.failures} failed.",
             color = if (stat.failures > 0) OmniColor.Warning else OmniColor.Muted,
-            fontSize = 10.sp
+            style = MaterialTheme.typography.bodySmall
         )
     }
 }
@@ -660,77 +766,127 @@ private fun OperationRow(stat: OperationStats) {
 
 @Composable
 fun SettingsScreen(state: OmniUiState, actions: OmniActions, onOpenAbout: () -> Unit, onBack: () -> Unit) {
-    Column(
-        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        ScreenHeader("Settings", "SAFETY, PERMISSIONS AND ABOUT", onBack)
+    ScreenColumn {
+        ScreenHeader("Settings", "Approvals, safety and permissions", onBack)
 
-        SectionCard(title = "TRUSTED EXECUTION MODE") {
+        SectionCard(title = "Approval system") {
+            Text(
+                "Choose when the phone asks you before the AI acts. Sensitive actions always ask.",
+                color = OmniColor.Muted,
+                style = MaterialTheme.typography.bodyMedium
+            )
+            ModeCard(
+                "Automatic",
+                "Routine actions run. Sensitive actions ask for approval.",
+                state.approvalMode == ApprovalMode.AUTOMATIC,
+                { actions.onApprovalModeChange(ApprovalMode.AUTOMATIC) }
+            )
+            ModeCard(
+                "Approve every action",
+                "Each action that changes the phone stops in the bubble.",
+                state.approvalMode == ApprovalMode.EVERY_ACTION,
+                { actions.onApprovalModeChange(ApprovalMode.EVERY_ACTION) }
+            )
+            ModeCard(
+                "Custom rules",
+                "You pick which classes of action run without an approval.",
+                state.approvalMode == ApprovalMode.CUSTOM,
+                { actions.onApprovalModeChange(ApprovalMode.CUSTOM) }
+            )
+            if (state.approvalMode == ApprovalMode.CUSTOM) {
+                DividerLine()
+                SettingSwitch(
+                    "Run routine actions automatically",
+                    "Taps, typing, scrolling and navigation use the approval rules.",
+                    state.autoAllowRoutine,
+                    actions.onAutoAllowRoutineChange
+                )
+                SettingSwitch(
+                    "Run consequential actions automatically",
+                    "For example submitting text without a separate prompt. Sensitive actions still ask.",
+                    state.autoAllowConsequential,
+                    actions.onAutoAllowConsequentialChange
+                )
+            }
+        }
+
+        SectionCard(title = "Safety") {
             SettingSwitch(
                 "Trusted execution mode",
-                "Less friction for routine low-risk actions. Sensitive actions always need approval. Off by default.",
+                "Removes repeated approvals for non-sensitive actions. Off by default.",
                 state.trustedMode,
                 actions.onTrustedModeChange
             )
             SettingSwitch(
                 "Confirm consequential actions",
-                "Ask before sending a message or another consequential action. Ignored while trusted mode is on.",
+                "Ask before an action with a lasting effect. Ignored while trusted mode is on.",
                 state.confirmConsequential,
                 actions.onConfirmConsequentialChange
             )
-            Text(
-                "Sensitive actions (sending, deleting, publishing, purchasing) always require the on-phone approval bubble.",
-                color = OmniColor.Muted, fontSize = 10.sp
-            )
-        }
-
-        SectionCard(title = "AUTO RECOVERY") {
             SettingSwitch(
                 "Resume interrupted tasks",
-                "After a restart, resume only safe tasks, at most 3 times, never a task with a sensitive remaining step.",
+                "After a restart, resume only safe tasks, at most 3 times, never with a sensitive remaining step.",
                 state.autoRecovery,
                 actions.onAutoRecoveryChange
             )
+            Text(
+                "Sending, deleting, publishing and purchasing always need an explicit approval on the phone.",
+                color = OmniColor.AccentSoft,
+                style = MaterialTheme.typography.bodySmall
+            )
         }
 
-        SectionCard(title = "DEVICE ACCESS") {
-            KeyValueRow("Accessibility", state.accessibility, if (state.accessibility == "Enabled") OmniColor.Accent else OmniColor.Warning)
+        SectionCard(title = "Bubble and drawing") {
             KeyValueRow("Overlay permission", state.overlay, if (state.overlay == "Granted") OmniColor.Accent else OmniColor.Warning)
+            KeyValueRow("AI bubble", if (state.bubbleRunning) "Running" else "Stopped", if (state.bubbleRunning) OmniColor.Accent else OmniColor.Muted)
+            KeyValueRow("Screen drawing", if (state.drawingRunning) "Open" else "Closed")
+            OmniButton(
+                if (state.overlay == "Granted") "Start AI bubble" else "Grant overlay permission",
+                actions.onFloatingControl,
+                Modifier.fillMaxWidth(),
+                tone = ButtonTone.ACCENT
+            )
+            OmniButton("Open screen drawing", actions.onOpenDrawing, Modifier.fillMaxWidth())
+            Text(
+                "Drawing marks the screen; it never taps the app. The AI reads the marks and their target element.",
+                color = OmniColor.Muted,
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
+
+        SectionCard(title = "Device access") {
+            KeyValueRow("Accessibility", state.accessibility, if (state.accessibility == "Enabled") OmniColor.Accent else OmniColor.Warning)
             KeyValueRow("Screen capture", state.captureStatus)
             KeyValueRow("Remote control", if (state.controlEnabled) "Enabled" else "Off", if (state.controlEnabled) OmniColor.Accent else OmniColor.Danger)
-            OmniButton("ACCESSIBILITY SETTINGS", actions.onAccessibilitySettings, Modifier.fillMaxWidth())
-            OmniButton("START FLOATING AI BUBBLE", actions.onFloatingControl, Modifier.fillMaxWidth())
+            OmniButton("Accessibility settings", actions.onAccessibilitySettings, Modifier.fillMaxWidth())
             OmniButton(
-                if (state.captureStatus.startsWith("Running")) "STOP SCREEN CAPTURE" else "ENABLE SCREEN CAPTURE",
-                actions.onScreenCapture, Modifier.fillMaxWidth()
+                if (state.captureStatus.startsWith("Running")) "Stop screen capture" else "Enable screen capture",
+                actions.onScreenCapture,
+                Modifier.fillMaxWidth()
             )
             OmniButton(
-                if (state.controlEnabled) "EMERGENCY STOP" else "ENABLE REMOTE CONTROL",
+                if (state.controlEnabled) "Emergency stop" else "Enable remote control",
                 actions.onToggleControl,
                 Modifier.fillMaxWidth(),
                 tone = if (state.controlEnabled) ButtonTone.DANGER else ButtonTone.ACCENT
             )
         }
 
-        SectionCard(title = "ABOUT") {
+        SectionCard(title = "About") {
             KeyValueRow("App version", OmniVersion.NAME)
             KeyValueRow("Version code", "${OmniVersion.CODE}")
             KeyValueRow("MCP server", state.mcpStatus)
-            OmniButton("VERSION AND SECURITY DETAILS", onOpenAbout, Modifier.fillMaxWidth())
+            OmniButton("Version and security details", onOpenAbout, Modifier.fillMaxWidth())
         }
     }
 }
 
 @Composable
 fun AboutScreen(state: OmniUiState, onBack: () -> Unit) {
-    Column(
-        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        ScreenHeader("About", "VERSION AND SECURITY", onBack)
+    ScreenColumn {
+        ScreenHeader("About", "Version and security", onBack)
 
-        SectionCard(title = "VERSION") {
+        SectionCard(title = "Version") {
             KeyValueRow("App", OmniVersion.NAME)
             KeyValueRow("Version code", "${OmniVersion.CODE}")
             KeyValueRow("MCP server version", McpProtocol.SERVER_VERSION)
@@ -739,24 +895,27 @@ fun AboutScreen(state: OmniUiState, onBack: () -> Unit) {
             KeyValueRow("Android Keystore", state.keyStatus)
         }
 
-        SectionCard(title = "SECURITY MODEL") {
+        SectionCard(title = "Security model") {
             Text(
-                "• Each device has a unique identity and a random credential encrypted with Android Keystore.\n" +
-                    "• OAuth 2.1 Authorization Code with PKCE; short-lived access tokens and rotating refresh tokens.\n" +
-                    "• Only the phone owner can approve a connection request.\n" +
-                    "• Sensitive actions need explicit on-phone approval.\n" +
-                    "• The local MCP bridge listens on 127.0.0.1 only.\n" +
-                    "• Typed text, passwords and message contents are never stored in the activity log.",
-                color = OmniColor.Muted, fontSize = 11.sp
+                "Each device has a unique identity and a random credential encrypted with Android Keystore.\n" +
+                    "OAuth 2.1 Authorization Code with PKCE, short-lived access tokens and rotating refresh tokens.\n" +
+                    "Only the phone owner can approve a connection request.\n" +
+                    "Sensitive actions need explicit on-phone approval.\n" +
+                    "The local MCP bridge listens on 127.0.0.1 only.\n" +
+                    "Typed text, passwords and message contents are never stored in the activity log.",
+                color = OmniColor.Muted,
+                style = MaterialTheme.typography.bodySmall
             )
         }
 
-        SectionCard(title = "LIMITS") {
+        SectionCard(title = "Limits") {
             Text(
-                "• OCR supports Latin script only.\n" +
-                    "• Streaming is change-driven frame polling, not continuous video.\n" +
-                    "• Capture dimensions are fixed when the session starts.",
-                color = OmniColor.Muted, fontSize = 11.sp
+                "OCR supports Latin script only.\n" +
+                    "Streaming is change-driven frame polling, not continuous video.\n" +
+                    "Capture dimensions are fixed when the session starts.\n" +
+                    "Drawing understands circles, boxes, arrows and selection points against accessibility elements.",
+                color = OmniColor.Muted,
+                style = MaterialTheme.typography.bodySmall
             )
         }
     }
@@ -816,13 +975,10 @@ fun RoutinesScreen(now: Long, onBack: () -> Unit) {
         preview = null
     }
 
-    Column(
-        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        ScreenHeader("Smart Routines", "REUSABLE AUTOMATION", onBack)
+    ScreenColumn {
+        ScreenHeader("Smart routines", "Reusable automation", onBack)
 
-        SectionCard(title = "SAVED ROUTINES") {
+        SectionCard(title = "Saved routines") {
             if (routines.isEmpty()) {
                 EmptyState("No routines yet. Save a recent task below, then review and run it.")
             } else {
@@ -830,33 +986,41 @@ fun RoutinesScreen(now: Long, onBack: () -> Unit) {
                     if (index > 0) DividerLine()
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(routine.name, color = OmniColor.Text, fontSize = 14.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                            Text(
+                                routine.name,
+                                color = OmniColor.Text,
+                                style = MaterialTheme.typography.titleMedium,
+                                modifier = Modifier.weight(1f)
+                            )
                             if (RoutineValidator.hasSensitiveSteps(routine.steps)) {
-                                StatusPill("SENSITIVE", OmniColor.Warning, filled = true)
+                                StatusPill("Sensitive", OmniColor.Warning, filled = true)
                             }
                         }
-                        Text("${routine.steps.size} steps · ${routine.steps.take(3).joinToString(" → ") { it.kind }}", color = OmniColor.Muted, fontSize = 11.sp)
+                        Text(
+                            "${routine.steps.size} steps. ${routine.steps.take(3).joinToString(" then ") { it.kind }}.",
+                            color = OmniColor.Muted,
+                            style = MaterialTheme.typography.bodySmall
+                        )
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             OmniButton(
-                                "REVIEW & RUN",
+                                "Review and run",
                                 {
                                     val errors = RoutineEditing.validate(routine.name, routine.steps)
                                     if (errors.isNotEmpty()) {
                                         Toast.makeText(context, errors.first(), Toast.LENGTH_LONG).show()
                                     } else {
-                                        val plan = ActionPreviewBuilder.build(routine.toDefinition("routine-preview"))
-                                        preview = plan
+                                        preview = ActionPreviewBuilder.build(routine.toDefinition("routine-preview"))
                                         previewTarget = routine
                                     }
                                 },
                                 Modifier.weight(1f),
                                 tone = ButtonTone.ACCENT
                             )
-                            OmniButton("STEPS", { editTarget = routine }, Modifier.weight(1f))
-                            OmniButton("RENAME", { renameTarget = routine }, Modifier.weight(1f))
+                            OmniButton("Steps", { editTarget = routine }, Modifier.weight(1f))
+                            OmniButton("Rename", { renameTarget = routine }, Modifier.weight(1f))
                         }
                         OmniButton(
-                            "DELETE ROUTINE",
+                            "Delete routine",
                             {
                                 store.delete(routine.id)
                                 Toast.makeText(context, "Routine deleted", Toast.LENGTH_SHORT).show()
@@ -869,18 +1033,22 @@ fun RoutinesScreen(now: Long, onBack: () -> Unit) {
             }
         }
 
-        SectionCard(title = "SAVE A RECENT TASK") {
+        SectionCard(title = "Save a recent task") {
             if (recentTasks.isEmpty()) {
                 EmptyState("No completed or saved task to copy yet.")
             } else {
                 recentTasks.forEach { run ->
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(run.definition.title.ifBlank { "Untitled task" }, color = OmniColor.Text, fontSize = 12.sp)
-                            Text("${run.definition.steps.size} steps · ${run.status.name.lowercase()}", color = OmniColor.Muted, fontSize = 10.sp)
+                            Text(run.definition.title.ifBlank { "Untitled task" }, color = OmniColor.Text, style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                "${run.definition.steps.size} steps. ${run.status.name.lowercase()}.",
+                                color = OmniColor.Muted,
+                                style = MaterialTheme.typography.bodySmall
+                            )
                         }
                         OmniButton(
-                            "SAVE",
+                            "Save",
                             {
                                 val routine = Routine(
                                     id = "routine-" + UUID.randomUUID().toString().take(8),
@@ -901,8 +1069,9 @@ fun RoutinesScreen(now: Long, onBack: () -> Unit) {
                 }
             }
             Text(
-                "A routine is validated before every run. Use STEPS to add, edit, reorder or delete steps.",
-                color = OmniColor.Muted, fontSize = 10.sp
+                "A routine is validated before every run. Use Steps to add, edit, reorder or delete steps.",
+                color = OmniColor.Faint,
+                style = MaterialTheme.typography.bodySmall
             )
         }
     }
@@ -939,27 +1108,28 @@ fun RoutinesScreen(now: Long, onBack: () -> Unit) {
                     modifier = Modifier.height(300.dp).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Text("${plan.totalSteps} planned steps", color = OmniColor.Muted, fontSize = 11.sp)
+                    Text("${plan.totalSteps} planned steps", color = OmniColor.Muted, style = MaterialTheme.typography.bodySmall)
                     if (plan.targetPackages.isNotEmpty()) {
-                        Text("Target apps: ${plan.targetPackages.joinToString(", ")}", color = OmniColor.Muted, fontSize = 11.sp)
+                        Text("Target apps: ${plan.targetPackages.joinToString(", ")}", color = OmniColor.Muted, style = MaterialTheme.typography.bodySmall)
                     }
                     plan.steps.forEach { step ->
                         Text(
-                            "${step.index}. ${step.description}${if (step.sensitive) "  ·  SENSITIVE" else ""}",
+                            "${step.index}. ${step.description}${if (step.sensitive) "  SENSITIVE" else ""}",
                             color = if (step.sensitive) OmniColor.Warning else OmniColor.Text,
-                            fontSize = 12.sp
+                            style = MaterialTheme.typography.bodyMedium
                         )
                     }
                     if (plan.hasSensitiveSteps) {
                         Text(
                             "This routine contains a sensitive step. The phone will ask for approval when that step runs.",
-                            color = OmniColor.Warning, fontSize = 11.sp
+                            color = OmniColor.Warning,
+                            style = MaterialTheme.typography.bodySmall
                         )
                     }
                 }
             },
             confirmButton = {
-                TextButton(onClick = { startRoutine(target) }) { Text("APPROVE & RUN", color = OmniColor.Accent) }
+                TextButton(onClick = { startRoutine(target) }) { Text("APPROVE AND RUN", color = OmniColor.Accent) }
             },
             dismissButton = {
                 TextButton(onClick = { previewTarget = null; preview = null }) { Text("DENY", color = OmniColor.Danger) }
@@ -979,13 +1149,10 @@ private fun RoutineEditor(routine: Routine, store: FileRoutineStore, onClose: ()
     var addingStep by remember { mutableStateOf(false) }
     val validation = RoutineEditing.validate(name, steps)
 
-    Column(
-        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        ScreenHeader("Edit routine", "STEP-LEVEL EDITING", onClose)
+    ScreenColumn {
+        ScreenHeader("Edit routine", "Step level editing", onClose)
 
-        SectionCard(title = "ROUTINE") {
+        SectionCard(title = "Routine") {
             OutlinedTextField(
                 value = name,
                 onValueChange = { name = it.take(RoutineValidator.MAX_NAME) },
@@ -995,11 +1162,12 @@ private fun RoutineEditor(routine: Routine, store: FileRoutineStore, onClose: ()
             )
             Text(
                 "${steps.size} of ${RoutineValidator.MAX_STEPS} steps",
-                color = OmniColor.Muted, fontSize = 11.sp
+                color = OmniColor.Muted,
+                style = MaterialTheme.typography.bodySmall
             )
         }
 
-        SectionCard(title = "STEPS") {
+        SectionCard(title = "Steps") {
             if (steps.isEmpty()) {
                 EmptyState("This routine has no steps. Add the first step below.")
             }
@@ -1009,9 +1177,11 @@ private fun RoutineEditor(routine: Routine, store: FileRoutineStore, onClose: ()
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             "${index + 1}. ${routineStepSummary(step)}",
-                            color = OmniColor.Text, fontSize = 12.sp, modifier = Modifier.weight(1f)
+                            color = OmniColor.Text,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f)
                         )
-                        Text(step.kind, color = OmniColor.Muted, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                        Text(step.kind, color = OmniColor.Faint, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace))
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         StepMiniButton("UP", enabled = index > 0) { steps = RoutineEditing.moveUp(steps, index) }
@@ -1022,18 +1192,20 @@ private fun RoutineEditor(routine: Routine, store: FileRoutineStore, onClose: ()
                 }
             }
             if (steps.size < RoutineValidator.MAX_STEPS) {
-                OmniButton("ADD STEP", { addingStep = true }, Modifier.fillMaxWidth(), tone = ButtonTone.ACCENT)
+                OmniButton("Add step", { addingStep = true }, Modifier.fillMaxWidth(), tone = ButtonTone.ACCENT)
             }
         }
 
         if (validation.isNotEmpty()) {
-            SectionCard(title = "CHECK BEFORE SAVING") {
-                validation.forEach { Text("• $it", color = OmniColor.Danger, fontSize = 11.sp) }
+            SectionCard(title = "Check before saving") {
+                validation.forEach {
+                    Text("• $it", color = OmniColor.Danger, style = MaterialTheme.typography.bodySmall)
+                }
             }
         }
 
         OmniButton(
-            "SAVE CHANGES",
+            "Save changes",
             {
                 when {
                     validation.isNotEmpty() ->
@@ -1049,8 +1221,9 @@ private fun RoutineEditor(routine: Routine, store: FileRoutineStore, onClose: ()
             tone = ButtonTone.ACCENT
         )
         Text(
-            "An invalid step blocks the save and the run. A routine with a sensitive step still asks for approval on the phone when it starts.",
-            color = OmniColor.Muted, fontSize = 10.sp
+            "An invalid step blocks the save and the run. A routine with a sensitive step asks for approval on the phone when it starts.",
+            color = OmniColor.Faint,
+            style = MaterialTheme.typography.bodySmall
         )
     }
 
@@ -1091,8 +1264,8 @@ private fun StepMiniButton(
     Box(
         modifier = Modifier
             .background(
-                if (danger) OmniColor.Danger.copy(alpha = 0.16f) else OmniColor.SurfaceHigh,
-                RoundedCornerShape(6.dp)
+                if (danger) OmniColor.Danger.copy(alpha = 0.14f) else OmniColor.SurfaceHigh,
+                RoundedCornerShape(8.dp)
             )
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 6.dp)
@@ -1100,12 +1273,11 @@ private fun StepMiniButton(
         Text(
             label,
             color = when {
-                !enabled -> OmniColor.Muted.copy(alpha = 0.4f)
+                !enabled -> OmniColor.Faint.copy(alpha = 0.5f)
                 danger -> OmniColor.Danger
                 else -> OmniColor.Accent
             },
-            fontSize = 10.sp,
-            fontWeight = FontWeight.Bold
+            style = MaterialTheme.typography.labelSmall
         )
     }
 }
@@ -1191,7 +1363,12 @@ private fun StepEditDialog(
                 }
                 if (kind in setOf("tap", "tap_element", "long_press", "double_tap", "type_text")) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Sensitive action", color = OmniColor.Text, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                        Text(
+                            "Sensitive action",
+                            color = OmniColor.Text,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f)
+                        )
                         Switch(
                             checked = value("sensitive") == "true",
                             onCheckedChange = { setParam("sensitive", it.toString()) }
@@ -1200,21 +1377,31 @@ private fun StepEditDialog(
                 }
                 if (kind == "type_text") {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Press Enter after typing", color = OmniColor.Text, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                        Text(
+                            "Press Enter after typing",
+                            color = OmniColor.Text,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f)
+                        )
                         Switch(
                             checked = value("submit") == "true",
                             onCheckedChange = { setParam("submit", it.toString()) }
                         )
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Clear the field first", color = OmniColor.Text, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                        Text(
+                            "Clear the field first",
+                            color = OmniColor.Text,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f)
+                        )
                         Switch(
                             checked = value("clear") == "true",
                             onCheckedChange = { setParam("clear", it.toString()) }
                         )
                     }
                 }
-                if (error.isNotBlank()) Text(error, color = OmniColor.Danger, fontSize = 11.sp)
+                if (error.isNotBlank()) Text(error, color = OmniColor.Danger, style = MaterialTheme.typography.bodySmall)
             }
         },
         confirmButton = {
@@ -1230,27 +1417,6 @@ private fun StepEditDialog(
 }
 
 // ------------------------------------------------------------------- helpers
-
-@Composable
-private fun SettingSwitch(title: String, description: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(title, color = OmniColor.Text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-            Text(description, color = OmniColor.Muted, fontSize = 10.sp)
-        }
-        Spacer(Modifier.size(8.dp))
-        Switch(
-            checked = checked,
-            onCheckedChange = onChange,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = Color(0xFF04150B),
-                checkedTrackColor = OmniColor.Accent,
-                uncheckedThumbColor = OmniColor.Muted,
-                uncheckedTrackColor = OmniColor.SurfaceHigh
-            )
-        )
-    }
-}
 
 private fun outcomeColor(outcome: ActivityOutcome): Color = when (outcome) {
     ActivityOutcome.SUCCESS -> OmniColor.Accent
