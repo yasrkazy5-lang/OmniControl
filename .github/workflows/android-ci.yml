@@ -65,12 +65,15 @@ jobs:
         run: gradle --no-daemon :app:lintDebug
       - name: Build debug APK
         run: gradle --no-daemon :app:assembleDebug
-      - name: Compute APK checksum
-        run: sha256sum app/build/outputs/apk/debug/app-debug.apk | tee app-debug.apk.sha256
+      - name: Prepare versioned APK and checksum
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk OmniControl-debug-0.4.1.apk
+          sha256sum OmniControl-debug-0.4.1.apk | tee OmniControl-debug-0.4.1.apk.sha256
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: OmniControl-debug
+          name: OmniControl-debug-0.4.1
+          if-no-files-found: error
           path: |
-            app/build/outputs/apk/debug/app-debug.apk
-            app-debug.apk.sha256
+            OmniControl-debug-0.4.1.apk
+            OmniControl-debug-0.4.1.apk.sha256
