@@ -46,6 +46,24 @@ class PlanApprovalTest {
     }
 
     @Test
+    fun `consequential plans follow the owner setting and trusted mode`() {
+        val plan = task(step("type_text", mapOf("text" to "hi", "submit" to "true")))
+        val risk = ExecutionApprovalPolicy.riskForDefinition(plan)
+        assertEquals(ActionRisk.CONSEQUENTIAL, risk)
+        assertFalse(ExecutionApprovalPolicy.requiresApproval(risk, trustedMode = false, confirmConsequential = false))
+        assertTrue(ExecutionApprovalPolicy.requiresApproval(risk, trustedMode = false, confirmConsequential = true))
+        assertFalse(ExecutionApprovalPolicy.requiresApproval(risk, trustedMode = true, confirmConsequential = true))
+    }
+
+    @Test
+    fun `ordinary plans never need a preview approval`() {
+        val plan = task(step("launch_app", mapOf("packageName" to "com.example.app")), step("back"))
+        val risk = ExecutionApprovalPolicy.riskForDefinition(plan)
+        assertEquals(ActionRisk.ROUTINE, risk)
+        assertFalse(ExecutionApprovalPolicy.requiresApproval(risk, trustedMode = false, confirmConsequential = true))
+    }
+
+    @Test
     fun `an approval is bound to the exact plan fingerprint`() {
         val plan = task(step("tap", mapOf("x" to "0.5", "sensitive" to "true")))
         val preview = ActionPreviewBuilder.build(plan)

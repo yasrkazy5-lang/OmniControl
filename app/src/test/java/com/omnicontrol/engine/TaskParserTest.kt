@@ -8,6 +8,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TaskParserTest {
+
+    @Test
+    fun `understand_screen is an accepted step`() {
+        val steps = org.json.JSONArray().put(org.json.JSONObject().put("kind", "understand_screen"))
+        val parsed = TaskParser.parse("Read", steps, "t-read")
+        assertEquals("understand_screen", parsed.steps.single().kind)
+    }
     @Test
     fun `parses steps with params and top level arguments`() {
         val steps = JSONArray()

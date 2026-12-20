@@ -48,6 +48,25 @@ class FileTaskStateStoreTest {
     }
 
     @Test
+    fun `the approved plan hash survives a save and load`() {
+        val store = FileTaskStateStore(folder.newFile("state.json"))
+        store.save(run("t1", TaskStatus.RUNNING, 0, 10).apply { approvedPlanHash = "abc123" })
+        assertEquals("abc123", store.load("t1")?.approvedPlanHash)
+        assertEquals("abc123", store.list().single().approvedPlanHash)
+    }
+
+    @Test
+    fun `an old saved run without a plan hash loads as empty`() {
+        val file = folder.newFile("state.json")
+        file.writeText(
+            """{"t1":{"definition":{"taskId":"t1","title":"T","steps":[]},"status":"PENDING"}}"""
+        )
+        val store = FileTaskStateStore(file)
+        assertEquals("", store.load("t1")?.approvedPlanHash)
+        assertEquals(TaskStatus.PENDING, store.load("t1")?.status)
+    }
+
+    @Test
     fun `a corrupted file is treated as empty instead of crashing`() {
         val file = folder.newFile("state.json")
         file.writeText("{not json")

@@ -120,3 +120,29 @@ Before: 25 warnings. After: **0 errors, 0 warnings** ("No issues found").
 - No sensitive permissions added; no user data deleted.
 - No real-device test claimed.
 - Local commits only; nothing pushed.
+
+---
+
+## 10. Intensive test sprint (no device)
+
+Run date: 2026-12-20, same branch.
+
+| Check | Command / scope | Result |
+|---|---|---|
+| JVM unit + regression tests | `:app:testDebugUnitTest` (21 classes) | **159 tests, 0 failures, 0 errors, 0 skipped** (was 152) |
+| Lint | `:app:lintDebug` | **0 errors, 0 warnings** ("No issues found") |
+| Build | `:app:assembleDebug` | **PASSED** |
+| APK signature | `apksigner verify --print-certs` | **PASSED**, certificate `2f7e8573…d60d` |
+| APK metadata | `aapt2 dump badging` | **PASSED**, 0.4.1 (code 6) |
+| Relay / OAuth local suite | `node --test cloudflare/oauth.test.mjs` | **23 tests, 23 passed** |
+| Relay live e2e (`cloudflare/e2e.mjs`) | needs a deployed relay | **NOT RUN** (no deploy allowed) |
+| Device behaviours (UI, accessibility, gestures, capture, streaming, bubble) | needs a phone or emulator | **NOT RUN** |
+
+New critical tests added this run:
+
+- `TaskEngineTest`: resume keeps the saved `approvedPlanHash`; a fresh run stores the given hash.
+- `FileTaskStateStoreTest`: the hash survives a save/load round trip; an old saved run without the field loads as empty.
+- `PlanApprovalTest`: consequential plan follows the owner setting and trusted mode; an ordinary plan never needs a preview approval.
+- `TaskParserTest`: `understand_screen` is an accepted step kind.
+
+No critical defect appeared, so no production code changed in this run. The APK is therefore identical to the 0.4.1 build above (same SHA-256).

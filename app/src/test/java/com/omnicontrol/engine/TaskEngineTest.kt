@@ -144,6 +144,30 @@ class TaskEngineTest {
     }
 
     @Test
+    fun `a resume keeps the approved plan hash of the saved run`() {
+        val engine = TaskEngine(MemoryStore(), sleeper = {}, clock = { 0L })
+        val saved = TaskRun(
+            definition = definition(step("s1"), step("s2")),
+            status = TaskStatus.PENDING,
+            completedSteps = 1,
+            approvedPlanHash = "hash-1"
+        )
+        val run = engine.run(saved.definition, object : StepExecutor {
+            override fun execute(step: TaskStep): StepOutcome = StepOutcome.success("ok")
+        }, resumeFrom = saved)
+        assertEquals("hash-1", run.approvedPlanHash)
+    }
+
+    @Test
+    fun `a fresh run stores the given plan hash`() {
+        val engine = TaskEngine(MemoryStore(), sleeper = {}, clock = { 0L })
+        val run = engine.run(definition(step("s1")), object : StepExecutor {
+            override fun execute(step: TaskStep): StepOutcome = StepOutcome.success("ok")
+        }, approvedPlanHash = "hash-2")
+        assertEquals("hash-2", run.approvedPlanHash)
+    }
+
+    @Test
     fun `verification failure fails the step`() {
         val before = ScreenSnapshot(1080, 2400, "app", elements = listOf(UiElement(id = "1", text = "Home")))
         val after = ScreenSnapshot(1080, 2400, "app", elements = listOf(UiElement(id = "1", text = "Home")))
