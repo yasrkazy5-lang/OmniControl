@@ -3,6 +3,7 @@ on:
   push:
     paths:
       - ".github/workflows/render-omnicontrol-preview.yml"
+      - "OmniControl-Remotion-Project(4).zip"
   workflow_dispatch:
 permissions:
   contents: read
@@ -10,37 +11,57 @@ permissions:
 jobs:
   preview:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
       - name: Set up Node
         uses: actions/setup-node@v4
         with:
           node-version: 20
-      - name: Download project archive from Drive
+          cache: npm
+      - name: Unpack Remotion project
+        shell: bash
         run: |
-          python -m pip install --quiet gdown
-          gdown "1wyrC4ZYP-BzglxlbNf5gMMBlp7cvR2SR" -O project.zip
-          test -s project.zip
-          unzip -q project.zip -d project
+          test -s "OmniControl-Remotion-Project(4).zip"
+          mkdir -p project
+          unzip -q "OmniControl-Remotion-Project(4).zip" -d project
+          PROJECT="$(find "$GITHUB_WORKSPACE/project" -name package.json -not -path '*/node_modules/*' -print -quit | xargs -r dirname)"
+          test -n "$PROJECT"
+          echo "PROJECT_DIR=$PROJECT" >> "$GITHUB_ENV"
+          echo "Remotion project root: $PROJECT"
+          find "$PROJECT" -maxdepth 3 -type f | head -80
       - name: Install dependencies
+        shell: bash
         run: |
-          cd project/omnicontrol-remotion
+          cd "$PROJECT_DIR"
           npm install --no-audit --no-fund
-      - name: Render review preview with Remotion
+      - name: Discover entry point and composition
+        shell: bash
         run: |
-          cd project/omnicontrol-remotion
-          mkdir -p out
-          npx remotion render src/index.ts OmniControlShort out/omnicontrol-review-preview.mp4 --codec h264 --crf 26 --scale 0.5
-          test -s out/omnicontrol-review-preview.mp4
-          ffprobe -v error -show_entries format=duration,size -of default=noprint_wrappers=1 out/omnicontrol-review-preview.mp4
+          cd "$PROJECT_DIR"
+          ENTRY="$(find . -maxdepth 5 -type f \\( -name 'index.ts' -o -name 'index.tsx' -o -name 'index.js' -o -name 'index.jsx' \\) -not -path '*/node_modules/*' | head -1)"
+          if [ -z "$ENTRY" ]; then
+            ENTRY="$(find . -maxdepth 5 -type f \\( -name 'Root.tsx' -o -name 'Root.jsx' \\) -not -path '*/node_modules/*' | head -1)"
+          fi
+          test -n "$ENTRY"
+          npx remotion compositions "$ENTRY" --json > "$GITHUB_WORKSPACE/compositions.json"
+          COMPOSITION="$(node -e 'const fs=require("fs"); const x=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); const a=Array.isArray(x)?x:(x.compositions||x); if(!Array.isArray(a)||!a.length) process.exit(2); const c=a.find(v=>v.id==="OmniControlShort")||a[0]; process.stdout.write(c.id)' "$GITHUB_WORKSPACE/compositions.json")"
+          echo "ENTRY_FILE=$ENTRY" >> "$GITHUB_ENV"
+          echo "COMPOSITION_ID=$COMPOSITION" >> "$GITHUB_ENV"
+          echo "Selected composition: $COMPOSITION from $ENTRY"
+      - name: Render review preview with Remotion
+        shell: bash
+        run: |
+          cd "$PROJECT_DIR"
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          npx remotion render "$ENTRY_FILE" "$COMPOSITION_ID" "$GITHUB_WORKSPACE/out/omnicontrol-review-preview.mp4" --codec h264 --crf 24
+          test -s "$GITHUB_WORKSPACE/out/omnicontrol-review-preview.mp4"
+          ffprobe -v error -show_entries format=duration,size -of default=noprint_wrappers=1 "$GITHUB_WORKSPACE/out/omnicontrol-review-preview.mp4"
       - name: Upload preview
         uses: actions/upload-artifact@v4
         with:
           name: omnicontrol-review-preview
-          path: project/omnicontrol-remotion/out/omnicontrol-review-preview.mp4
+          path: out/omnicontrol-review-preview.mp4
           if-no-files-found: error
           retention-days: 7
-
-# Trigger cloud preview after workflow registration.
-
-# retry trigger
