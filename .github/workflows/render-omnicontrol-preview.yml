@@ -19,7 +19,7 @@ jobs:
       - name: Download project archive from Drive
         run: |
           python -m pip install --quiet gdown
-          gdown --fuzzy "https://drive.google.com/file/d/1wyrC4ZYP-BzglxlbNf5gMMBlp7cvR2SR/view" -O project.zip
+          gdown "1wyrC4ZYP-BzglxlbNf5gMMBlp7cvR2SR" -O project.zip
           test -s project.zip
           unzip -q project.zip -d project
       - name: Install dependencies
