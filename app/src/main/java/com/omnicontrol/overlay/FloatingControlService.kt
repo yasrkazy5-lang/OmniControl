@@ -20,6 +20,7 @@ import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.omnicontrol.R
 import com.omnicontrol.security.ActionApprovalManager
 import com.omnicontrol.security.PermissionStatus
 import com.omnicontrol.showOngoingControlNotification
@@ -58,7 +59,7 @@ class FloatingControlService : Service() {
                 OverlayCommandBus.ACTION_CLIENT_IDENTITY -> {
                     currentClientName = intent.getStringExtra("clientName")?.take(48)?.ifBlank { "AI" } ?: "AI"
                     bubbleLabel?.text = clientInitials(currentClientName)
-                    panelText?.text = "$currentClientName\n$currentStatus"
+                    panelText?.text = getString(R.string.bubble_status_format, currentClientName, currentStatus)
                 }
                 OverlayCommandBus.ACTION_APPROVAL_REQUEST -> {
                     val id = intent.getStringExtra("approvalId") ?: return
@@ -105,16 +106,11 @@ class FloatingControlService : Service() {
         receiverRegistered = true
     }
 
-    private fun overlayType(): Int =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-        } else {
-            @Suppress("DEPRECATION")
-            WindowManager.LayoutParams.TYPE_PHONE
-        }
+    // minSdk is 26, so the application-overlay window type is always available.
+    private fun overlayType(): Int = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
 
     private fun showBubble() {
-        val root = FrameLayout(this)
+        val root = BubbleRoot(this)
         root.setBackgroundColor(Color.TRANSPARENT)
         val circle = TextView(this).apply {
             text = clientInitials(currentClientName)
@@ -174,12 +170,12 @@ class FloatingControlService : Service() {
     private fun showStatusPanel() {
         if (approvalPanelActive) return
         panelText?.let {
-            it.text = "$currentClientName\n$currentStatus"
+            it.text = getString(R.string.bubble_status_format, currentClientName, currentStatus)
             return
         }
         removePanel()
         val card = TextView(this).apply {
-            text = "$currentClientName\n$currentStatus"
+            text = getString(R.string.bubble_status_format, currentClientName, currentStatus)
             textSize = 13f
             setTextColor(Color.WHITE)
             setPadding(dp(16), dp(14), dp(16), dp(14))
@@ -200,7 +196,7 @@ class FloatingControlService : Service() {
             elevation = 20f
         }
         card.addView(TextView(this).apply {
-            text = "CONFIRM SENSITIVE ACTION"
+            text = getString(R.string.bubble_approval_title)
             textSize = 13f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.rgb(40, 232, 121))
@@ -216,7 +212,7 @@ class FloatingControlService : Service() {
             gravity = Gravity.END
         }
         buttons.addView(Button(this).apply {
-            text = "DENY"
+            text = getString(R.string.bubble_deny)
             setOnClickListener {
                 val resolved = ActionApprovalManager.resolve(approvalId, false)
                 removePanel()
@@ -225,7 +221,7 @@ class FloatingControlService : Service() {
             }
         })
         buttons.addView(Button(this).apply {
-            text = "APPROVE"
+            text = getString(R.string.bubble_approve)
             setTextColor(Color.rgb(4, 16, 8))
             setBackgroundColor(Color.rgb(40, 232, 121))
             setOnClickListener {
@@ -308,6 +304,14 @@ class FloatingControlService : Service() {
             private set
     }
 
+    /** The bubble root reports performClick so accessibility services see the tap. */
+    private class BubbleRoot(context: Context) : FrameLayout(context) {
+        override fun performClick(): Boolean {
+            super.performClick()
+            return true
+        }
+    }
+
     private inner class DragTouchListener(private val onTap: () -> Unit) : View.OnTouchListener {
         private var downX = 0f
         private var downY = 0f
@@ -335,7 +339,11 @@ class FloatingControlService : Service() {
                     return true
                 }
                 MotionEvent.ACTION_UP -> {
-                    if (!dragged) onTap()
+                    if (!dragged) {
+                        // Report the click to accessibility services, then open the panel.
+                        view.performClick()
+                        onTap()
+                    }
                     return true
                 }
             }

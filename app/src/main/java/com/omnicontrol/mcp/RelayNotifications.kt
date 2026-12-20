@@ -19,7 +19,6 @@ object RelayNotifications {
     const val CHANNEL_AUTH = "omnicontrol_auth"
 
     fun ensureChannels(context: Context) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL_RUNTIME, "OmniControl runtime", NotificationManager.IMPORTANCE_LOW)
@@ -76,13 +75,7 @@ object RelayNotifications {
         val denyIcon = Icon.createWithResource(context, android.R.drawable.ic_menu_close_clear_cancel)
         val text = "Tap to review the request. Match code ${request.verificationCode} with the browser page."
 
-        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            Notification.Builder(context, CHANNEL_AUTH)
-        } else {
-            @Suppress("DEPRECATION")
-            Notification.Builder(context).setPriority(Notification.PRIORITY_HIGH)
-        }
-        val notification = builder
+        val notification = Notification.Builder(context, CHANNEL_AUTH)
             .setSmallIcon(R.drawable.ic_omnicontrol)
             .setContentTitle("${request.clientName} wants to connect")
             .setContentText(text)

@@ -134,7 +134,9 @@ data class TaskRun(
     var startedAt: Long = 0L,
     var updatedAt: Long = 0L,
     /** How many times a saved run was resumed. Bounds automatic recovery. */
-    var resumeCount: Int = 0
+    var resumeCount: Int = 0,
+    /** Plan fingerprint approved on the phone before this run started. */
+    var approvedPlanHash: String = ""
 ) {
     val progressPercent: Int
         get() = if (definition.steps.isEmpty()) 100
@@ -154,6 +156,7 @@ data class TaskRun(
         .put("startedAt", startedAt)
         .put("updatedAt", updatedAt)
         .put("resumeCount", resumeCount)
+        .put("approvedPlanHash", approvedPlanHash)
 
     fun summaryJson(): JSONObject = JSONObject()
         .put("taskId", definition.taskId)
@@ -189,7 +192,8 @@ data class TaskRun(
                     .getOrDefault(FailureKind.NONE),
                 startedAt = json.optLong("startedAt"),
                 updatedAt = json.optLong("updatedAt"),
-                resumeCount = json.optInt("resumeCount")
+                resumeCount = json.optInt("resumeCount"),
+                approvedPlanHash = json.optString("approvedPlanHash")
             )
         }
     }
@@ -231,7 +235,8 @@ class TaskEngine(
         cancelled: () -> Boolean = { false },
         onUpdate: (TaskRun) -> Unit = {},
         startAt: Int = 0,
-        resumeFrom: TaskRun? = null
+        resumeFrom: TaskRun? = null,
+        approvedPlanHash: String = resumeFrom?.approvedPlanHash.orEmpty()
     ): TaskRun {
         // Resuming never repeats completed steps: start at the first unfinished
         // step, keeping the attempt count and start time of the saved run.
@@ -244,7 +249,8 @@ class TaskEngine(
             completedSteps = start,
             attempts = resumeFrom?.attempts ?: 0,
             startedAt = resumeFrom?.startedAt?.takeIf { it > 0L } ?: clock(),
-            updatedAt = clock()
+            updatedAt = clock(),
+            approvedPlanHash = approvedPlanHash
         )
         store.save(run)
         onUpdate(run)

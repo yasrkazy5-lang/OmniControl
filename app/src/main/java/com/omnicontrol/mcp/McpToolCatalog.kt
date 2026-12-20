@@ -99,6 +99,11 @@ object McpToolCatalog {
             required = listOf("text")
         ))
         tools.put(tool(
+            "omnicontrol_understand_screen",
+            "Returns a semantic reading of the current screen: app, screen title, screen kind (form, list, dialog, permission, keyboard, empty), visible dialogs, primary/navigation/destructive actions with their element ids, input fields, privacy risks and concrete suggested next steps. Use it before you plan a task instead of raw element parsing.",
+            obj()
+        ))
+        tools.put(tool(
             "omnicontrol_wait_for_change",
             "Waits until the screen changes or an expected element appears/disappears, then returns immediately. Use this instead of sleeping. Mode: change, element, gone.",
             obj(
@@ -199,7 +204,7 @@ object McpToolCatalog {
         // ---- long task engine ----
         tools.put(tool(
             "omnicontrol_task_start",
-            "Starts a long task of ordered steps and returns a taskId immediately. Step kinds: launch_app, tap, tap_element, long_press, double_tap, swipe, scroll, type_text, press_key, back, home, recents, wait, wait_change, wait_element, screenshot, snapshot, ocr, verify_element. Each step can set expectElement, expectText or expectChange to verify the result, plus timeoutMs and retries.",
+            "Starts a long task of ordered steps and returns a taskId immediately. Step kinds: launch_app, tap, tap_element, long_press, double_tap, swipe, scroll, type_text, press_key, back, home, recents, wait, wait_change, wait_element, screenshot, snapshot, ocr, understand_screen, verify_element. Each step can set expectElement, expectText or expectChange to verify the result, plus timeoutMs and retries. A plan with a sensitive step starts only after the phone owner approves its exact preview; a changed plan needs a new approval.",
             obj(
                 "title" to prop("string").put("maxLength", 200),
                 "steps" to prop("array").put("items", prop("object").put("additionalProperties", true)).put("minItems", 1).put("maxItems", 60)

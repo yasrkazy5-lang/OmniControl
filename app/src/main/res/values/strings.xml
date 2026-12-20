@@ -1,4 +1,8 @@
 <resources>
     <string name="app_name">OmniControl</string>
     <string name="accessibility_service_description">OmniControl uses accessibility only to carry out actions explicitly requested by a connected AI and allowed by the user.</string>
+    <string name="bubble_status_format">%1$s\n%2$s</string>
+    <string name="bubble_approval_title">CONFIRM SENSITIVE ACTION</string>
+    <string name="bubble_deny">DENY</string>
+    <string name="bubble_approve">APPROVE</string>
 </resources>

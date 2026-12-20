@@ -42,6 +42,9 @@ import java.util.concurrent.TimeUnit
  *   service, but never crashes the app;
  * - resources are released once, and the projection callback cannot re-enter.
  */
+// The inlined FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION value is safe here: the
+// service declares mediaProjection and the typed startForeground runs on API 29+.
+@SuppressLint("InlinedApi")
 class ScreenCaptureService : Service() {
     private var projection: MediaProjection? = null
     private var display: VirtualDisplay? = null
@@ -410,11 +413,7 @@ class ScreenCaptureService : Service() {
                 .putExtra(EXTRA_FPS, fps)
                 .putExtra(EXTRA_QUALITY, quality)
             runCatching {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    context.startForegroundService(intent)
-                } else {
-                    context.startService(intent)
-                }
+                context.startForegroundService(intent)
             }.onFailure { Log.w(TAG, "setStream failed: ${it.message}") }
         }
 

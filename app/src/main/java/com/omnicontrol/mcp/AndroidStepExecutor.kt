@@ -211,6 +211,12 @@ class AndroidStepExecutor(private val context: Context) : StepExecutor {
                     data = JSONObject().put("snapshot", snapshot.toJson())
                 )
             }
+            "understand_screen" -> {
+                val snapshot = AccessibilityController.snapshot()
+                    ?: return StepOutcome.failure(FailureKind.NO_SCREEN_DATA)
+                val insight = com.omnicontrol.engine.ScreenUnderstanding.analyze(snapshot)
+                StepOutcome.success("screen understood: ${insight.summary()}", data = JSONObject().put("understanding", insight.toJson()))
+            }
             "screenshot" -> {
                 val quality = step.paramInt("quality", 80)
                 val bytes = ScreenCaptureService.decodeScreenshot(context, quality, 1f)

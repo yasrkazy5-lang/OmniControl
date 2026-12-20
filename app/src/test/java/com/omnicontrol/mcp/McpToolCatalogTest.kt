@@ -26,7 +26,7 @@ class McpToolCatalogTest {
     fun `new engine tools exist`() {
         val names = names()
         listOf(
-            "omnicontrol_screen_snapshot", "omnicontrol_find_element", "omnicontrol_wait_for_change",
+            "omnicontrol_screen_snapshot", "omnicontrol_understand_screen", "omnicontrol_find_element", "omnicontrol_wait_for_change",
             "omnicontrol_screen_ocr", "omnicontrol_tap_element", "omnicontrol_long_press",
             "omnicontrol_double_tap", "omnicontrol_swipe", "omnicontrol_scroll", "omnicontrol_press_key",
             "omnicontrol_capture_status", "omnicontrol_screenshot", "omnicontrol_stream_start",

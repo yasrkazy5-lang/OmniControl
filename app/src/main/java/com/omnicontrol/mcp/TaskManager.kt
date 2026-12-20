@@ -4,6 +4,7 @@ import android.content.Context
 import com.omnicontrol.capture.ScreenCaptureState
 import com.omnicontrol.diagnostics.ActivityOutcome
 import com.omnicontrol.diagnostics.Diagnostics
+import com.omnicontrol.engine.ActionPreviewBuilder
 import com.omnicontrol.engine.AutoRecoveryPolicy
 import com.omnicontrol.engine.TaskDefinition
 import com.omnicontrol.engine.TaskEngine
@@ -13,7 +14,10 @@ import com.omnicontrol.engine.TaskStateStore
 import com.omnicontrol.engine.TaskStatus
 import com.omnicontrol.overlay.OverlayCommandBus
 import com.omnicontrol.security.ControlSafetyState
+import com.omnicontrol.security.ExecutionApprovalPolicy
+import com.omnicontrol.security.PreviewApprovalRegistry
 import com.omnicontrol.security.SafetySettings
+import com.omnicontrol.security.TrustedExecutionMode
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -53,6 +57,13 @@ class FileTaskStateStore(private val file: File) : TaskStateStore {
     private fun readAll(): JSONObject =
         runCatching { JSONObject(file.readText()) }.getOrDefault(JSONObject())
 }
+
+/**
+ * Thrown when a plan needs on-phone approval and no valid plan-bound approval
+ * exists. Every execution path (MCP, routine screen, automatic recovery) goes
+ * through this gate, so none can start an unapproved sensitive plan.
+ */
+class TaskApprovalRequiredException(message: String) : IllegalStateException(message)
 
 /**
  * Owns running tasks on the phone.
@@ -95,16 +106,45 @@ class TaskManager(private val context: Context) {
         }
     }
 
-    fun start(definition: TaskDefinition): TaskRun {
+    fun start(definition: TaskDefinition, approvedPlanHash: String? = null): TaskRun {
+        requirePlanApproval(definition, approvedPlanHash)
         val cancelFlag = AtomicBoolean(false)
-        val initial = TaskRun(definition, TaskStatus.RUNNING, startedAt = System.currentTimeMillis())
+        val initial = TaskRun(
+            definition,
+            TaskStatus.RUNNING,
+            startedAt = System.currentTimeMillis(),
+            approvedPlanHash = approvedPlanHash.orEmpty()
+        )
         synchronized(lifecycleLock) {
             cancels[definition.taskId] = cancelFlag
             active[definition.taskId] = initial
             store.save(initial)
-            executorService.execute { runTask(definition, cancelFlag, startAt = 0, resumeFrom = null) }
+            executorService.execute {
+                runTask(definition, cancelFlag, startAt = 0, resumeFrom = null, approvedPlanHash = approvedPlanHash.orEmpty())
+            }
         }
         return initial
+    }
+
+    /** True when this plan needs an explicit on-phone approval before it starts. */
+    fun requiresPlanApproval(definition: TaskDefinition): Boolean {
+        val risk = ExecutionApprovalPolicy.riskForDefinition(definition)
+        return ExecutionApprovalPolicy.requiresApproval(
+            risk = risk,
+            trustedMode = TrustedExecutionMode(context).enabled,
+            confirmConsequential = SafetySettings(context).confirmConsequential
+        )
+    }
+
+    private fun requirePlanApproval(definition: TaskDefinition, approvedPlanHash: String?) {
+        if (!requiresPlanApproval(definition)) return
+        val expected = ActionPreviewBuilder.build(definition).fingerprint()
+        val hash = approvedPlanHash.orEmpty()
+        if (hash != expected || !PreviewApprovalRegistry.isValid(hash)) {
+            throw TaskApprovalRequiredException(
+                "This plan needs a fresh on-phone approval. Show the preview and approve it before starting."
+            )
+        }
     }
 
     fun resume(taskId: String): JSONObject {
@@ -115,6 +155,15 @@ class TaskManager(private val context: Context) {
         }
         if (saved.definition.steps.isEmpty()) {
             return JSONObject().put("ok", false).put("error", "Task has no steps")
+        }
+        if (requiresPlanApproval(saved.definition)) {
+            val expected = ActionPreviewBuilder.build(saved.definition).fingerprint()
+            if (saved.approvedPlanHash != expected || !PreviewApprovalRegistry.isValid(saved.approvedPlanHash)) {
+                return JSONObject()
+                    .put("ok", false)
+                    .put("error", "This plan needs a fresh on-phone approval. Ask the phone owner to review and start it again.")
+                    .put("approvalRequired", true)
+            }
         }
         val startAt = saved.completedSteps.coerceIn(0, saved.definition.steps.size)
         val cancelFlag = AtomicBoolean(false)
@@ -135,11 +184,14 @@ class TaskManager(private val context: Context) {
                 lastMessage = "resuming from step ${startAt + 1}",
                 startedAt = saved.startedAt.takeIf { it > 0L } ?: now,
                 updatedAt = now,
-                resumeCount = resumeCount
+                resumeCount = resumeCount,
+                approvedPlanHash = saved.approvedPlanHash
             )
             active[taskId] = resumed
             store.save(resumed)
-            executorService.execute { runTask(saved.definition, cancelFlag, startAt, saved) }
+            executorService.execute {
+                runTask(saved.definition, cancelFlag, startAt, saved, approvedPlanHash = saved.approvedPlanHash)
+            }
         }
         return JSONObject()
             .put("ok", true)
@@ -152,7 +204,8 @@ class TaskManager(private val context: Context) {
         definition: TaskDefinition,
         cancelFlag: AtomicBoolean,
         startAt: Int,
-        resumeFrom: TaskRun?
+        resumeFrom: TaskRun?,
+        approvedPlanHash: String = ""
     ) {
         val stepExecutor = AndroidStepExecutor(context)
         val run = engine.run(
@@ -174,7 +227,8 @@ class TaskManager(private val context: Context) {
                 )
             },
             startAt = startAt,
-            resumeFrom = resumeFrom
+            resumeFrom = resumeFrom,
+            approvedPlanHash = approvedPlanHash
         )
         active[definition.taskId] = run
         ScreenCaptureState.taskId = ""

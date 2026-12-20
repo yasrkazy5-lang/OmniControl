@@ -47,21 +47,13 @@ fun Service.showOngoingControlNotification(
 }
 
 private fun Service.buildRuntimeNotification(title: String, text: String): Notification {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (manager.getNotificationChannel(CHANNEL_ID) == null) {
-            manager.createNotificationChannel(
-                NotificationChannel(CHANNEL_ID, "OmniControl runtime", NotificationManager.IMPORTANCE_LOW)
-            )
-        }
+    val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    if (manager.getNotificationChannel(CHANNEL_ID) == null) {
+        manager.createNotificationChannel(
+            NotificationChannel(CHANNEL_ID, "OmniControl runtime", NotificationManager.IMPORTANCE_LOW)
+        )
     }
-    val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-        Notification.Builder(this, CHANNEL_ID)
-    } else {
-        @Suppress("DEPRECATION")
-        Notification.Builder(this)
-    }
-    return builder.setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+    return Notification.Builder(this, CHANNEL_ID).setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
         .setContentTitle(title)
         .setContentText(text)
         .setOngoing(true)

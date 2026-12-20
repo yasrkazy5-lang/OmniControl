@@ -67,9 +67,9 @@ fun OmniTheme(content: @Composable () -> Unit) {
 
 @Composable
 fun SectionCard(
+    modifier: Modifier = Modifier,
     title: String? = null,
     trailing: (@Composable () -> Unit)? = null,
-    modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit
 ) {
     Column(

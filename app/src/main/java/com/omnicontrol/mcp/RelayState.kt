@@ -1,6 +1,7 @@
 package com.omnicontrol.mcp
 
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
@@ -41,7 +42,7 @@ object RelayState {
     var backendVersion by mutableStateOf("")
     var deviceId by mutableStateOf("")
     var lastError by mutableStateOf("")
-    var lastSyncAt by mutableStateOf(0L)
+    var lastSyncAt by mutableLongStateOf(0L)
     var decidingRequestId by mutableStateOf("")
     var pending by mutableStateOf<List<PendingAuthRequest>>(emptyList())
     var clients by mutableStateOf<List<ConnectedClient>>(emptyList())

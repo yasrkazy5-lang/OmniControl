@@ -114,6 +114,7 @@ object ActionPreviewBuilder {
         "screenshot" -> "Take a screenshot"
         "snapshot" -> "Read the screen"
         "ocr" -> "Read text with OCR"
+        "understand_screen" -> "Understand the screen"
         else -> step.description.ifBlank { step.kind.ifBlank { "Unknown step" } }
     }
 

@@ -1,5 +1,6 @@
 package com.omnicontrol.mcp
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
@@ -17,6 +18,7 @@ import javax.crypto.spec.GCMParameterSpec
  * SecureRandom output and is encrypted at rest with a non-exportable Android
  * Keystore AES key. It is never written to logs or shown in the UI.
  */
+@SuppressLint("ApplySharedPref") // written synchronously before the token is used
 class McpCredentialStore(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("mcp_credentials", Context.MODE_PRIVATE)
 

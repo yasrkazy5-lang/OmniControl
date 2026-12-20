@@ -12,12 +12,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
@@ -44,18 +47,22 @@ import com.omnicontrol.diagnostics.Diagnostics
 import com.omnicontrol.diagnostics.OperationStats
 import com.omnicontrol.engine.ActionPreview
 import com.omnicontrol.engine.ActionPreviewBuilder
-import com.omnicontrol.engine.PreviewApproval
+import com.omnicontrol.engine.TaskDefinition
 import com.omnicontrol.engine.TaskRun
 import com.omnicontrol.engine.TaskStatus
+import com.omnicontrol.engine.TaskStep
 import com.omnicontrol.mcp.ConnectedClient
 import com.omnicontrol.mcp.McpProtocol
 import com.omnicontrol.mcp.PendingAuthRequest
 import com.omnicontrol.mcp.RelayEvent
 import com.omnicontrol.mcp.RelayState
 import com.omnicontrol.mcp.TaskRuntime
+import com.omnicontrol.mcp.TaskApprovalRequiredException
 import com.omnicontrol.routines.FileRoutineStore
 import com.omnicontrol.routines.Routine
+import com.omnicontrol.routines.RoutineEditing
 import com.omnicontrol.routines.RoutineValidator
+import com.omnicontrol.security.PreviewApprovalRegistry
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -769,18 +776,26 @@ fun RoutinesScreen(now: Long, onBack: () -> Unit) {
     var renameTarget by remember { mutableStateOf<Routine?>(null) }
     var previewTarget by remember { mutableStateOf<Routine?>(null) }
     var preview by remember { mutableStateOf<ActionPreview?>(null) }
+    var editTarget by remember { mutableStateOf<Routine?>(null) }
+
+    val editing = editTarget
+    if (editing != null) {
+        RoutineEditor(editing, store) { editTarget = null }
+        return
+    }
 
     val startRoutine: (Routine) -> Unit = { routine ->
+        val errors = RoutineEditing.validate(routine.name, routine.steps)
         if (manager.activeCount() > 0) {
             Toast.makeText(context, "Wait for the current task to finish", Toast.LENGTH_SHORT).show()
+        } else if (errors.isNotEmpty()) {
+            Toast.makeText(context, errors.first(), Toast.LENGTH_SHORT).show()
         } else {
             val definition = routine.toDefinition("routine-" + UUID.randomUUID().toString().take(8))
             val plan = ActionPreviewBuilder.build(definition)
-            val approval = PreviewApproval.grant(plan)
-            if (!approval.isValidFor(plan)) {
-                Toast.makeText(context, "The plan changed. Review it again.", Toast.LENGTH_SHORT).show()
-            } else {
-                manager.start(definition)
+            val planHash = PreviewApprovalRegistry.grant(plan)
+            try {
+                manager.start(definition, planHash)
                 Diagnostics.log(context).record(
                     action = "routine",
                     durationMs = 0,
@@ -789,6 +804,12 @@ fun RoutinesScreen(now: Long, onBack: () -> Unit) {
                     detail = "Started ${plan.totalSteps} step routine"
                 )
                 Toast.makeText(context, "Routine started", Toast.LENGTH_SHORT).show()
+            } catch (error: TaskApprovalRequiredException) {
+                Toast.makeText(
+                    context,
+                    error.message ?: "The plan changed. Review it again.",
+                    Toast.LENGTH_LONG
+                ).show()
             }
         }
         previewTarget = null
@@ -819,24 +840,30 @@ fun RoutinesScreen(now: Long, onBack: () -> Unit) {
                             OmniButton(
                                 "REVIEW & RUN",
                                 {
-                                    val plan = ActionPreviewBuilder.build(routine.toDefinition("routine-preview"))
-                                    preview = plan
-                                    previewTarget = routine
+                                    val errors = RoutineEditing.validate(routine.name, routine.steps)
+                                    if (errors.isNotEmpty()) {
+                                        Toast.makeText(context, errors.first(), Toast.LENGTH_LONG).show()
+                                    } else {
+                                        val plan = ActionPreviewBuilder.build(routine.toDefinition("routine-preview"))
+                                        preview = plan
+                                        previewTarget = routine
+                                    }
                                 },
                                 Modifier.weight(1f),
                                 tone = ButtonTone.ACCENT
                             )
+                            OmniButton("STEPS", { editTarget = routine }, Modifier.weight(1f))
                             OmniButton("RENAME", { renameTarget = routine }, Modifier.weight(1f))
-                            OmniButton(
-                                "DELETE",
-                                {
-                                    store.delete(routine.id)
-                                    Toast.makeText(context, "Routine deleted", Toast.LENGTH_SHORT).show()
-                                },
-                                Modifier.weight(1f),
-                                tone = ButtonTone.DANGER
-                            )
                         }
+                        OmniButton(
+                            "DELETE ROUTINE",
+                            {
+                                store.delete(routine.id)
+                                Toast.makeText(context, "Routine deleted", Toast.LENGTH_SHORT).show()
+                            },
+                            Modifier.fillMaxWidth(),
+                            tone = ButtonTone.DANGER
+                        )
                     }
                 }
             }
@@ -874,7 +901,7 @@ fun RoutinesScreen(now: Long, onBack: () -> Unit) {
                 }
             }
             Text(
-                "Routine steps are copied from the saved task. A routine never runs before you review its plan.",
+                "A routine is validated before every run. Use STEPS to add, edit, reorder or delete steps.",
                 color = OmniColor.Muted, fontSize = 10.sp
             )
         }
@@ -939,6 +966,267 @@ fun RoutinesScreen(now: Long, onBack: () -> Unit) {
             }
         )
     }
+}
+
+// ------------------------------------------------------------ routine editor
+
+@Composable
+private fun RoutineEditor(routine: Routine, store: FileRoutineStore, onClose: () -> Unit) {
+    val context = LocalContext.current
+    var name by remember(routine.id) { mutableStateOf(routine.name) }
+    var steps by remember(routine.id) { mutableStateOf(routine.steps) }
+    var editingIndex by remember { mutableStateOf<Int?>(null) }
+    var addingStep by remember { mutableStateOf(false) }
+    val validation = RoutineEditing.validate(name, steps)
+
+    Column(
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        ScreenHeader("Edit routine", "STEP-LEVEL EDITING", onClose)
+
+        SectionCard(title = "ROUTINE") {
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it.take(RoutineValidator.MAX_NAME) },
+                singleLine = true,
+                label = { Text("Routine name") },
+                modifier = Modifier.fillMaxWidth()
+            )
+            Text(
+                "${steps.size} of ${RoutineValidator.MAX_STEPS} steps",
+                color = OmniColor.Muted, fontSize = 11.sp
+            )
+        }
+
+        SectionCard(title = "STEPS") {
+            if (steps.isEmpty()) {
+                EmptyState("This routine has no steps. Add the first step below.")
+            }
+            steps.forEachIndexed { index, step ->
+                if (index > 0) DividerLine()
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "${index + 1}. ${routineStepSummary(step)}",
+                            color = OmniColor.Text, fontSize = 12.sp, modifier = Modifier.weight(1f)
+                        )
+                        Text(step.kind, color = OmniColor.Muted, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        StepMiniButton("UP", enabled = index > 0) { steps = RoutineEditing.moveUp(steps, index) }
+                        StepMiniButton("DOWN", enabled = index < steps.lastIndex) { steps = RoutineEditing.moveDown(steps, index) }
+                        StepMiniButton("EDIT") { editingIndex = index }
+                        StepMiniButton("DELETE", danger = true) { steps = RoutineEditing.remove(steps, index) }
+                    }
+                }
+            }
+            if (steps.size < RoutineValidator.MAX_STEPS) {
+                OmniButton("ADD STEP", { addingStep = true }, Modifier.fillMaxWidth(), tone = ButtonTone.ACCENT)
+            }
+        }
+
+        if (validation.isNotEmpty()) {
+            SectionCard(title = "CHECK BEFORE SAVING") {
+                validation.forEach { Text("• $it", color = OmniColor.Danger, fontSize = 11.sp) }
+            }
+        }
+
+        OmniButton(
+            "SAVE CHANGES",
+            {
+                when {
+                    validation.isNotEmpty() ->
+                        Toast.makeText(context, validation.first(), Toast.LENGTH_LONG).show()
+                    store.save(routine.copy(name = name.trim(), steps = steps, updatedAt = System.currentTimeMillis())) -> {
+                        Toast.makeText(context, "Routine saved", Toast.LENGTH_SHORT).show()
+                        onClose()
+                    }
+                    else -> Toast.makeText(context, "Could not save the routine", Toast.LENGTH_LONG).show()
+                }
+            },
+            Modifier.fillMaxWidth(),
+            tone = ButtonTone.ACCENT
+        )
+        Text(
+            "An invalid step blocks the save and the run. A routine with a sensitive step still asks for approval on the phone when it starts.",
+            color = OmniColor.Muted, fontSize = 10.sp
+        )
+    }
+
+    val index = editingIndex
+    if (index != null && index in steps.indices) {
+        StepEditDialog(
+            initial = steps[index],
+            onDismiss = { editingIndex = null },
+            onSave = { edited ->
+                steps = RoutineEditing.update(steps, index, edited)
+                editingIndex = null
+            }
+        )
+    }
+    if (addingStep) {
+        StepEditDialog(
+            initial = null,
+            onDismiss = { addingStep = false },
+            onSave = { added ->
+                steps = RoutineEditing.add(steps, added)
+                addingStep = false
+            }
+        )
+    }
+}
+
+private fun routineStepSummary(step: TaskStep): String =
+    ActionPreviewBuilder.build(TaskDefinition("editor", "", listOf(step))).steps.firstOrNull()?.description
+        ?: step.kind
+
+@Composable
+private fun StepMiniButton(
+    label: String,
+    enabled: Boolean = true,
+    danger: Boolean = false,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .background(
+                if (danger) OmniColor.Danger.copy(alpha = 0.16f) else OmniColor.SurfaceHigh,
+                RoundedCornerShape(6.dp)
+            )
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp)
+    ) {
+        Text(
+            label,
+            color = when {
+                !enabled -> OmniColor.Muted.copy(alpha = 0.4f)
+                danger -> OmniColor.Danger
+                else -> OmniColor.Accent
+            },
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold
+        )
+    }
+}
+
+@Composable
+private fun EditorField(value: String, onChange: (String) -> Unit, label: String) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onChange,
+        singleLine = true,
+        label = { Text(label) },
+        modifier = Modifier.fillMaxWidth()
+    )
+}
+
+@Composable
+private fun StepEditDialog(
+    initial: TaskStep?,
+    onDismiss: () -> Unit,
+    onSave: (TaskStep) -> Unit
+) {
+    var kind by remember { mutableStateOf(initial?.kind ?: "tap_element") }
+    var params by remember { mutableStateOf(initial?.params.orEmpty()) }
+    var kindMenu by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf("") }
+
+    fun setParam(key: String, value: String) {
+        params = params + (key to value)
+    }
+
+    fun value(key: String, fallback: String = ""): String = params[key] ?: fallback
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (initial == null) "Add step" else "Edit step ${initial.id}") },
+        text = {
+            Column(
+                modifier = Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box {
+                    OmniButton(kind.uppercase(), { kindMenu = true }, Modifier.fillMaxWidth(), tone = ButtonTone.NEUTRAL)
+                    DropdownMenu(expanded = kindMenu, onDismissRequest = { kindMenu = false }) {
+                        RoutineValidator.supportedKinds.forEach { supported ->
+                            DropdownMenuItem(
+                                text = { Text(supported) },
+                                onClick = {
+                                    kind = supported
+                                    kindMenu = false
+                                }
+                            )
+                        }
+                    }
+                }
+                when (kind) {
+                    "launch_app" -> EditorField(value("packageName"), { setParam("packageName", it) }, "Package name (com.example.app)")
+                    "tap", "long_press", "double_tap" -> {
+                        EditorField(value("x"), { setParam("x", it) }, "x (0..1)")
+                        EditorField(value("y"), { setParam("y", it) }, "y (0..1)")
+                    }
+                    "tap_element" -> {
+                        EditorField(value("text"), { setParam("text", it) }, "Label on screen")
+                        EditorField(value("elementId"), { setParam("elementId", it) }, "Element id (optional)")
+                    }
+                    "swipe" -> {
+                        EditorField(value("startX"), { setParam("startX", it) }, "startX (0..1)")
+                        EditorField(value("startY"), { setParam("startY", it) }, "startY (0..1)")
+                        EditorField(value("endX"), { setParam("endX", it) }, "endX (0..1)")
+                        EditorField(value("endY"), { setParam("endY", it) }, "endY (0..1)")
+                    }
+                    "scroll" -> EditorField(value("direction", "DOWN"), { setParam("direction", it.uppercase()) }, "Direction (UP, DOWN, LEFT, RIGHT)")
+                    "type_text" -> OutlinedTextField(
+                        value = value("text"),
+                        onValueChange = { setParam("text", it) },
+                        label = { Text("Text to type") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    "press_key" -> EditorField(value("key", "ENTER"), { setParam("key", it.uppercase()) }, "Key (ENTER, BACK, HOME...)")
+                    "wait" -> EditorField(value("ms", "500"), { setParam("ms", it) }, "Wait time in ms")
+                    "wait_element", "verify_element", "verify_text" ->
+                        EditorField(value("text"), { setParam("text", it) }, "Text to wait for")
+                    else -> Unit
+                }
+                if (kind in setOf("tap", "tap_element", "long_press", "double_tap", "type_text")) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Sensitive action", color = OmniColor.Text, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                        Switch(
+                            checked = value("sensitive") == "true",
+                            onCheckedChange = { setParam("sensitive", it.toString()) }
+                        )
+                    }
+                }
+                if (kind == "type_text") {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Press Enter after typing", color = OmniColor.Text, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                        Switch(
+                            checked = value("submit") == "true",
+                            onCheckedChange = { setParam("submit", it.toString()) }
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Clear the field first", color = OmniColor.Text, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                        Switch(
+                            checked = value("clear") == "true",
+                            onCheckedChange = { setParam("clear", it.toString()) }
+                        )
+                    }
+                }
+                if (error.isNotBlank()) Text(error, color = OmniColor.Danger, fontSize = 11.sp)
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val built = TaskStep(id = "", kind = kind, params = params)
+                val errors = RoutineEditing.validate("step", listOf(built))
+                if (errors.isNotEmpty()) error = errors.first()
+                else onSave(built)
+            }) { Text("SAVE STEP", color = OmniColor.Accent) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("CANCEL") } }
+    )
 }
 
 // ------------------------------------------------------------------- helpers

@@ -13,7 +13,7 @@ object TaskParser {
         "launch_app", "tap", "tap_element", "long_press", "double_tap", "swipe", "scroll",
         "type_text", "press_key", "back", "home", "recents", "notifications",
         "wait", "wait_change", "wait_element", "screenshot", "snapshot", "ocr",
-        "verify_element", "verify_text"
+        "understand_screen", "verify_element", "verify_text"
     )
 
     const val MAX_STEPS = 60
@@ -95,7 +95,7 @@ object TaskParser {
         "launch_app" -> 6000L
         "wait" -> 10_000L
         "wait_change", "wait_element" -> 6000L
-        "screenshot", "ocr" -> 7000L
+        "screenshot", "ocr", "understand_screen" -> 7000L
         "scroll" -> 3000L
         else -> 4000L
     }
@@ -116,6 +116,7 @@ object TaskParser {
         "screenshot" -> "capture screenshot"
         "snapshot" -> "read screen"
         "ocr" -> "read screen with OCR"
+        "understand_screen" -> "understand the screen"
         "verify_element", "verify_text" -> "verify '${params["text"] ?: ""}'"
         else -> kind.replace('_', ' ')
     }

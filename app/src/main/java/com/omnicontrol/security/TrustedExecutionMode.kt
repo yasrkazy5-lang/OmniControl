@@ -100,6 +100,21 @@ object ExecutionApprovalPolicy {
         return ActionRisk.ROUTINE
     }
 
+    /**
+     * Risk of a whole task plan. A plan takes the highest risk of its steps, so
+     * a plan with one sensitive step is a sensitive plan from start to end.
+     */
+    fun riskForDefinition(definition: com.omnicontrol.engine.TaskDefinition): ActionRisk {
+        var risk = ActionRisk.ROUTINE
+        definition.steps.forEach { step ->
+            if (step.paramBool("sensitive", false)) return ActionRisk.SENSITIVE
+            if (step.kind == "type_text" && step.paramBool("submit", false)) {
+                risk = ActionRisk.CONSEQUENTIAL
+            }
+        }
+        return risk
+    }
+
     fun describe(risk: ActionRisk): String = when (risk) {
         ActionRisk.READ_ONLY -> "Read-only action"
         ActionRisk.ROUTINE -> "Routine action"

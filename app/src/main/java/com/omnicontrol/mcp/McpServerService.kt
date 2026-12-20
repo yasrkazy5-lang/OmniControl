@@ -18,6 +18,7 @@ import com.omnicontrol.engine.ActionPreviewBuilder
 import com.omnicontrol.engine.Gestures
 import com.omnicontrol.engine.ScreenDiff
 import com.omnicontrol.engine.ScreenSnapshot
+import com.omnicontrol.engine.ScreenUnderstanding
 import com.omnicontrol.engine.ScreenWaiter
 import com.omnicontrol.engine.TaskParser
 import com.omnicontrol.engine.TextEngine
@@ -26,7 +27,11 @@ import com.omnicontrol.overlay.OverlayCommandBus
 import com.omnicontrol.security.ActionApprovalManager
 import com.omnicontrol.security.ControlSafetyState
 import com.omnicontrol.security.DeviceIdentity
+import com.omnicontrol.security.ExecutionApprovalPolicy
 import com.omnicontrol.security.PermissionStatus
+import com.omnicontrol.security.PreviewApprovalRegistry
+import com.omnicontrol.security.SafetySettings
+import com.omnicontrol.security.TrustedExecutionMode
 import com.omnicontrol.showOngoingControlNotification
 import fi.iki.elonen.NanoHTTPD
 import org.json.JSONArray
@@ -288,6 +293,7 @@ class McpServerService : Service() {
                 val snapshot = AccessibilityController.snapshot()
                     ?: return toolError(id, "Enable OmniControl Accessibility in Android settings first")
                 val json = snapshot.toJson(includeElements = args.optBoolean("includeElements", true))
+                json.put("understanding", ScreenUnderstanding.analyze(snapshot).toJson())
                 if (args.optBoolean("includeOcr", false)) {
                     json.put("ocr", ocrNow(80))
                 }
@@ -305,6 +311,11 @@ class McpServerService : Service() {
                     .put("query", query)
                     .put("count", matches.size)
                     .put("elements", array).toString())
+            }
+            "omnicontrol_understand_screen" -> {
+                val snapshot = AccessibilityController.snapshot()
+                    ?: return toolError(id, "Enable OmniControl Accessibility in Android settings first")
+                toolResult(id, ScreenUnderstanding.analyze(snapshot).toJson().toString())
             }
             "omnicontrol_wait_for_change" -> waitTool(id, args)
             "omnicontrol_screen_ocr" -> toolResult(id, ocrNow(args.optInt("quality", 80)).toString())
@@ -609,9 +620,20 @@ class McpServerService : Service() {
 
         private fun typeText(id: Any?, args: JSONObject): JSONObject {
             val text = args.optString("text").take(TextEngine.MAX_LENGTH)
-            val sensitive = args.optBoolean("sensitive", false)
-            if (sensitive && !ActionApprovalManager.request(this@McpServerService, "AI requests sensitive text entry in the currently focused field.")) {
-                return toolError(id, "Sensitive text entry was denied, timed out, or no approval overlay is active")
+            val risk = ExecutionApprovalPolicy.riskForTool("omnicontrol_type_text", args)
+            val needsApproval = ExecutionApprovalPolicy.requiresApproval(
+                risk,
+                trustedMode = TrustedExecutionMode(this@McpServerService).enabled,
+                confirmConsequential = SafetySettings(this@McpServerService).confirmConsequential
+            )
+            if (needsApproval && !ActionApprovalManager.request(
+                    this@McpServerService,
+                    if (risk == com.omnicontrol.security.ActionRisk.SENSITIVE)
+                        "AI requests sensitive text entry in the currently focused field."
+                    else "AI wants to type text and submit it to an app."
+                )
+            ) {
+                return toolError(id, "Text entry was denied, timed out, or no approval overlay is active")
             }
             if (!AccessibilityController.isConnected()) {
                 return toolError(id, "Enable OmniControl Accessibility in Android settings first")
@@ -742,7 +764,32 @@ class McpServerService : Service() {
                 return toolError(id, error.message ?: "Invalid task")
             }
             val preview = ActionPreviewBuilder.build(definition)
-            val run = tasks.start(definition)
+            val requiresApproval = tasks.requiresPlanApproval(definition)
+            var approvedPlanHash = ""
+            if (requiresApproval) {
+                val sensitiveSteps = preview.steps.filter { it.sensitive }.map { it.description }
+                val ask = buildString {
+                    append("AI wants to start a ").append(definition.steps.size).append("-step task: ")
+                    append(preview.title.take(80)).append(". ")
+                    if (sensitiveSteps.isNotEmpty()) {
+                        append("It includes sensitive steps: ")
+                        append(sensitiveSteps.take(3).joinToString("; ").take(160)).append(". ")
+                    }
+                    append("Review the plan in the app before you approve.")
+                }
+                if (!ActionApprovalManager.request(this@McpServerService, ask)) {
+                    return toolError(
+                        id,
+                        "The task plan was denied, timed out, or no approval overlay is active. Nothing started."
+                    )
+                }
+                approvedPlanHash = PreviewApprovalRegistry.grant(preview)
+            }
+            val run = try {
+                tasks.start(definition, approvedPlanHash.takeIf { it.isNotBlank() })
+            } catch (error: TaskApprovalRequiredException) {
+                return toolError(id, error.message ?: "The task plan needs on-phone approval")
+            }
             return toolResult(id, JSONObject()
                 .put("ok", true)
                 .put("taskId", taskId)
@@ -750,6 +797,7 @@ class McpServerService : Service() {
                 .put("totalSteps", definition.steps.size)
                 .put("status", run.status.name)
                 .put("preview", preview.toJson())
+                .put("planApproved", requiresApproval)
                 .put("message", "Task accepted. Poll omnicontrol_task_status with this taskId.")
                 .toString())
         }

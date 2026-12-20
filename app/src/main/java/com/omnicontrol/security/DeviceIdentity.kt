@@ -1,5 +1,6 @@
 package com.omnicontrol.security
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
@@ -14,6 +15,7 @@ import java.util.UUID
  * not regenerate either value. The private signing key never leaves Android
  * Keystore.
  */
+@SuppressLint("ApplySharedPref") // written synchronously so the ID survives an immediate crash
 class DeviceIdentity(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("device_identity", Context.MODE_PRIVATE)
 
