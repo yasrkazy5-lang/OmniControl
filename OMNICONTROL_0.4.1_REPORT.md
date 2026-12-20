@@ -2,7 +2,7 @@
 
 - **Version:** 0.4.1 (versionCode 6)
 - **Branch:** `freebuff/23197383c8a4124d1c937da2` (continues 0.4.0 work, no rebuild from scratch)
-- **APK:** `OmniControl-debug-0.4.1.apk` (workspace root), 54,865,183 bytes
+- **APK:** `OmniControl-debug-0.4.1.apk` (workspace root), 55,631,312 bytes
 - **SHA-256:** `a0d7e9e127e85eba947fe014c5894f86b21dfe7f100b674417261f3636eadb52`
 - **Signature:** `apksigner verify` passed; certificate SHA-256 `2f7e8573ad567dc4e148651bc5f3175d4ac3108003438aaa566d3c4c7120d60d` (same debug key as 0.4.0)
 - **Build:** JDK 17, SDK 35, Gradle 8.9, `assembleDebug` passed
