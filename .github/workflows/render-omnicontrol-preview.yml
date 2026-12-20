@@ -40,3 +40,5 @@ jobs:
           path: project/omnicontrol-remotion/out/omnicontrol-review-preview.mp4
           if-no-files-found: error
           retention-days: 7
+
+# Trigger cloud preview after workflow registration.
