@@ -26,32 +26,124 @@ import org.json.JSONObject
  * Screen reads happen only when a step verifies its result or waits for
  * something, so an idle task does not poll the accessibility tree.
  */
-class AndroidStepExecutor(private val context: Context) : StepExecutor {
+/**
+ * @param planApproved true only when the owner already approved the whole plan
+ *   that contains these steps. Such a plan covers its steps, so the same action
+ *   is not asked twice inside one task.
+ */
+class AndroidStepExecutor(
+    private val context: Context,
+    private val planApproved: Boolean = false
+) : StepExecutor {
     private val waiter = ScreenWaiter()
 
+    /** Steps the owner already approved, so one step never asks twice. */
+    private val approvedSensitiveSteps: MutableSet<String> =
+        java.util.concurrent.ConcurrentHashMap.newKeySet()
+
     private fun approvalSettings() = com.omnicontrol.security.ApprovalSettings(context)
+    private fun approvalStrings() =
+        com.omnicontrol.i18n.Strings(com.omnicontrol.i18n.LanguageSettings(context).language)
 
     /**
      * One gate for every step kind. It follows the owner's approval mode, the
-     * custom rules and trusted mode. Sending text is always sensitive.
+     * custom rules and trusted mode. Sending text is always sensitive. A plan
+     * the owner already approved is not asked again step by step.
      */
-    private fun requiresStepApproval(step: TaskStep): Boolean =
-        com.omnicontrol.security.StepApprovalPolicy.requiresApproval(
+    private fun stepApproved(step: TaskStep): Boolean {
+        val rules = approvalSettings().rules
+        val stopped = com.omnicontrol.security.AutoExecutionState.stopped
+        val decision = com.omnicontrol.security.StepApprovalPolicy.decision(
             step = step,
-            rules = approvalSettings().rules,
+            rules = rules,
             trustedMode = com.omnicontrol.security.TrustedExecutionMode(context).enabled,
-            confirmConsequential = com.omnicontrol.security.SafetySettings(context).confirmConsequential
+            confirmConsequential = com.omnicontrol.security.SafetySettings(context).confirmConsequential,
+            stopped = stopped
         )
+        val risk = com.omnicontrol.security.StepApprovalPolicy.riskOf(step)
+        val sensitive = risk == com.omnicontrol.security.ActionRisk.SENSITIVE
+        val submit = step.kind == "type_text" && step.paramBool("submit", false)
+        val action = approvalStrings().action(step.kind, submit, sensitive)
+        val audit = com.omnicontrol.security.ApprovalAuditLog(context)
+        // A sensitive step is never covered by a plan approval in no-approval
+        // mode: it asks at the moment it runs.
+        val planCoversStep = planApproved &&
+            !(rules.mode == com.omnicontrol.security.ApprovalMode.NO_APPROVAL &&
+                risk == com.omnicontrol.security.ActionRisk.SENSITIVE)
+        if (planCoversStep) {
+            audit.record(planCovered(action, risk, rules.mode))
+            return true
+        }
+        // The owner pressed the stop switch: no further step runs at all.
+        if (decision.reason == com.omnicontrol.security.ApprovalReason.NO_APPROVAL_STOPPED) {
+            audit.record(
+                com.omnicontrol.security.ApprovalAuditEntry(
+                    at = System.currentTimeMillis(),
+                    action = action,
+                    risk = risk,
+                    mode = rules.mode,
+                    reason = decision.reason,
+                    decision = "stopped",
+                    source = "step"
+                )
+            )
+            return false
+        }
+        if (!decision.required) {
+            // No-approval mode keeps a record of each action it ran silently.
+            if (rules.mode == com.omnicontrol.security.ApprovalMode.NO_APPROVAL &&
+                risk != com.omnicontrol.security.ActionRisk.READ_ONLY
+            ) {
+                audit.record(
+                    com.omnicontrol.security.ApprovalAuditEntry(
+                        at = System.currentTimeMillis(),
+                        action = action,
+                        risk = risk,
+                        mode = rules.mode,
+                        reason = decision.reason,
+                        decision = "auto",
+                        source = "step"
+                    )
+                )
+            }
+            return true
+        }
+        val approved = ActionApprovalManager.request(
+            context,
+            approvalStrings().stepPrompt(step.kind, submit, sensitive)
+        )
+        if (approved && sensitive) approvedSensitiveSteps.add(step.id)
+        audit.record(
+            com.omnicontrol.security.ApprovalAuditEntry(
+                at = System.currentTimeMillis(),
+                action = action,
+                risk = risk,
+                mode = rules.mode,
+                reason = decision.reason,
+                decision = if (approved) "approved" else "denied",
+                source = "step"
+            )
+        )
+        return approved
+    }
+
+    private fun planCovered(
+        action: String,
+        risk: com.omnicontrol.security.ActionRisk,
+        mode: com.omnicontrol.security.ApprovalMode
+    ) = com.omnicontrol.security.ApprovalAuditEntry(
+        at = System.currentTimeMillis(),
+        action = action,
+        risk = risk,
+        mode = mode,
+        reason = com.omnicontrol.security.ApprovalReason.PLAN_APPROVED,
+        decision = "approved",
+        source = "plan"
+    )
 
     override fun execute(step: TaskStep): StepOutcome {
-        if (requiresStepApproval(step)) {
-            val plan = com.omnicontrol.engine.ActionPreviewBuilder.build(
-                com.omnicontrol.engine.TaskDefinition("step", "Step", listOf(step))
-            )
-            val description = plan.steps.firstOrNull()?.description ?: step.kind
-            if (!ActionApprovalManager.request(context, "Next step: $description")) {
-                return StepOutcome.failure(FailureKind.PERMISSION_DENIED, "The step was denied or no approval overlay is active")
-            }
+        if (!stepApproved(step)) {
+            return StepOutcome.failure(FailureKind.PERMISSION_DENIED, "The step was denied or no approval overlay is active")
         }
         // wait_element / verify_element / verify_text carry their label in `text`.
         val derived = when (step.kind) {
@@ -115,11 +207,6 @@ class AndroidStepExecutor(private val context: Context) : StepExecutor {
             if (AccessibilityController.isConnected()) null
             else StepOutcome.failure(FailureKind.PERMISSION_DENIED, "Enable OmniControl Accessibility in Android settings first")
 
-        fun approved(description: String): Boolean {
-            // The central gate already asked when this step needs approval.
-            return true
-        }
-
         return when (step.kind) {
             "launch_app" -> {
                 val packageName = step.param("packageName")
@@ -141,10 +228,34 @@ class AndroidStepExecutor(private val context: Context) : StepExecutor {
                     val x = step.paramDouble("x", 0.5)
                     val y = step.paramDouble("y", 0.5)
                     val sensitive = AccessibilityController.isSensitiveTarget(x, y, width, height)
-                    if (sensitive) {
-                        if (!ActionApprovalManager.request(context, "AI wants to tap a sensitive control.")) {
+                    if (sensitive && !planApproved && step.id !in approvedSensitiveSteps) {
+                        val rules = approvalSettings().rules
+                        val approved = ActionApprovalManager.request(
+                            context,
+                            approvalStrings().action("tap", sensitive = true)
+                        )
+                        com.omnicontrol.security.ApprovalAuditLog(context).record(
+                            com.omnicontrol.security.ApprovalAuditEntry(
+                                at = System.currentTimeMillis(),
+                                action = approvalStrings().action("tap", sensitive = true),
+                                risk = com.omnicontrol.security.ActionRisk.SENSITIVE,
+                                mode = rules.mode,
+                                reason = com.omnicontrol.security.ApprovalReason.SENSITIVE_PROTECTED,
+                                decision = if (approved) "approved" else "denied",
+                                source = "step"
+                            )
+                        )
+                        if (!approved) {
                             return StepOutcome.failure(FailureKind.PERMISSION_DENIED, "Sensitive tap was denied on the phone")
                         }
+                    } else if (sensitive) {
+                        com.omnicontrol.security.ApprovalAuditLog(context).record(
+                            planCovered(
+                                approvalStrings().action("tap", sensitive = true),
+                                com.omnicontrol.security.ActionRisk.SENSITIVE,
+                                approvalSettings().rules.mode
+                            )
+                        )
                     }
                     if (AccessibilityController.tap(x, y, width, height)) StepOutcome.success("tap at $x,$y")
                     else StepOutcome.failure(FailureKind.TAP_FAILED)
@@ -152,9 +263,6 @@ class AndroidStepExecutor(private val context: Context) : StepExecutor {
             }
             "tap_element" -> {
                 accessibilityReady() ?: run {
-                    if (!approved("AI wants to tap an element on screen.")) {
-                        return StepOutcome.failure(FailureKind.PERMISSION_DENIED, "Tap was denied on the phone")
-                    }
                     val id = step.param("elementId")
                     val text = step.param("text")
                     if (id.isNotBlank() && AccessibilityController.tapElementById(id)) {

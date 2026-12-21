@@ -25,6 +25,7 @@ import com.omnicontrol.engine.TextEngine
 import com.omnicontrol.overlay.FloatingControlService
 import com.omnicontrol.overlay.OverlayCommandBus
 import com.omnicontrol.security.ActionApprovalManager
+import com.omnicontrol.security.AutoExecutionState
 import com.omnicontrol.security.ControlSafetyState
 import com.omnicontrol.security.DeviceIdentity
 import com.omnicontrol.security.ExecutionApprovalPolicy
@@ -56,7 +57,14 @@ class McpServerService : Service() {
         instance = this
         tasks = TaskRuntime.get(applicationContext)
         Diagnostics.activityLog(applicationContext)
-        showOngoingControlNotification(4101, "OmniControl MCP active", "Secure local MCP connection is running")
+        val strings = com.omnicontrol.i18n.Strings(
+            com.omnicontrol.i18n.LanguageSettings(applicationContext).language
+        )
+        showOngoingControlNotification(
+            4101,
+            strings.bubbleNotificationTitle + " · MCP",
+            strings.mcpRunningLocal
+        )
         startServer()
     }
 
@@ -104,6 +112,16 @@ class McpServerService : Service() {
             val running = instance ?: return 0
             running.tasks.emergencyStop()
             return 1
+        }
+
+        /**
+         * The quick stop of no-approval mode: cancels the running tasks and
+         * blocks every following step until the owner selects the mode again.
+         */
+        fun stopAutomaticExecution(): Int {
+            AutoExecutionState.stop()
+            val running = instance ?: return 0
+            return running.tasks.cancelAll()
         }
     }
 
@@ -183,11 +201,31 @@ class McpServerService : Service() {
             if (name !in alwaysAllowedTools && !ControlSafetyState.isEnabled(this@McpServerService)) {
                 return toolError(id, "Emergency stop is active. Re-enable remote control in OmniControl before running actions.")
             }
-            modeApprovalPrompt(name, args)?.let { prompt ->
-                if (!ActionApprovalManager.request(this@McpServerService, prompt)) {
+            sensitiveGate(name, args)?.let { gate ->
+                val approved = ActionApprovalManager.request(this@McpServerService, gate.prompt)
+                audit(gate.action, gate.risk, gate.mode, gate.reason, approved, "tool")
+                if (!approved) {
+                    return toolError(
+                        id,
+                        "The sensitive action needs an explicit approval on the phone. Nothing ran."
+                    )
+                }
+            }
+            modeGate(name, args)?.let { gate ->
+                if (gate.reason == com.omnicontrol.security.ApprovalReason.NO_APPROVAL_STOPPED) {
+                    audit(gate.action, gate.risk, gate.mode, gate.reason, false, "tool")
+                    return toolError(
+                        id,
+                        "Automatic execution is stopped. Nothing ran. Select the approval mode again on the phone to re-arm it."
+                    )
+                }
+                val approved = ActionApprovalManager.request(this@McpServerService, gate.prompt)
+                audit(gate.action, gate.risk, gate.mode, gate.reason, approved, "tool")
+                if (!approved) {
                     return toolError(id, "The action was denied or the approval overlay is not active. Nothing ran.")
                 }
             }
+            auditAutomaticRun(name, args)
             val startedAtMs = System.currentTimeMillis()
             val result = runCatching { route(id, name, args) }.getOrElse { error ->
                 toolError(id, "Tool '${name.ifBlank { "? " }}' failed: ${error.message ?: "unknown error"}")
@@ -196,23 +234,118 @@ class McpServerService : Service() {
             return result
         }
 
+        private fun strings() = com.omnicontrol.i18n.Strings(
+            com.omnicontrol.i18n.LanguageSettings(this@McpServerService).language
+        )
+
+        private fun audit(
+            action: String,
+            risk: com.omnicontrol.security.ActionRisk,
+            mode: com.omnicontrol.security.ApprovalMode,
+            reason: com.omnicontrol.security.ApprovalReason,
+            approved: Boolean,
+            source: String,
+            decision: String = if (approved) "approved" else "denied"
+        ) {
+            com.omnicontrol.security.ApprovalAuditLog(this@McpServerService).record(
+                com.omnicontrol.security.ApprovalAuditEntry(
+                    at = System.currentTimeMillis(),
+                    action = action,
+                    risk = risk,
+                    mode = mode,
+                    reason = reason,
+                    decision = decision,
+                    source = source
+                )
+            )
+        }
+
+        /**
+         * One gate for sensitive tools that do not ask in their own handler.
+         * It asks in every mode, including no-approval mode.
+         */
+        private fun sensitiveGate(name: String, args: JSONObject): ModeGate? {
+            if (name in selfSensitiveTools) return null
+            if (ExecutionApprovalPolicy.riskForTool(name, args) != com.omnicontrol.security.ActionRisk.SENSITIVE) {
+                return null
+            }
+            val rules = com.omnicontrol.security.ApprovalSettings(this@McpServerService).rules
+            val kind = gateKind(name)
+            return ModeGate(
+                prompt = strings().stepPrompt(kind, sensitive = true),
+                action = strings().action(kind, sensitive = true),
+                risk = com.omnicontrol.security.ActionRisk.SENSITIVE,
+                mode = rules.mode,
+                reason = com.omnicontrol.security.ApprovalReason.SENSITIVE_PROTECTED
+            )
+        }
+
+        /** Handlers that already ask before a sensitive action. */
+        private val selfSensitiveTools = setOf(
+            "omnicontrol_tap",
+            "omnicontrol_type_text",
+            "omnicontrol_long_press",
+            "omnicontrol_tap_element",
+            "omnicontrol_task_start"
+        )
+
         /**
          * Applies the owner's approval mode to direct tool calls that do not
          * have their own sensitive check. Sensitive actions are never gated
          * here: their handlers always ask.
          */
-        private fun modeApprovalPrompt(name: String, args: JSONObject): String? {
+        private fun modeGate(name: String, args: JSONObject): ModeGate? {
             if (name !in modeGatedTools) return null
             val risk = ExecutionApprovalPolicy.riskForTool(name, args)
             if (risk == com.omnicontrol.security.ActionRisk.SENSITIVE) return null
             val rules = com.omnicontrol.security.ApprovalSettings(this@McpServerService).rules
-            val needed = rules.requiresApproval(
+            val decision = rules.decision(
                 risk,
                 trustedMode = TrustedExecutionMode(this@McpServerService).enabled,
-                confirmConsequential = SafetySettings(this@McpServerService).confirmConsequential
+                confirmConsequential = SafetySettings(this@McpServerService).confirmConsequential,
+                stopped = AutoExecutionState.stopped
             )
-            if (!needed) return null
-            return "Approval mode: ${rules.mode.label}. AI wants to run ${name.removePrefix("omnicontrol_").replace('_', ' ')}."
+            if (!decision.required) return null
+            val kind = gateKind(name)
+            return ModeGate(
+                prompt = strings().stepPrompt(kind),
+                action = strings().action(kind),
+                risk = risk,
+                mode = rules.mode,
+                reason = decision.reason
+            )
+        }
+
+        /**
+         * No-approval mode runs this tool with no prompt, so the owner still
+         * gets one record of what the app did and why it did not ask.
+         */
+        private fun auditAutomaticRun(name: String, args: JSONObject) {
+            val risk = ExecutionApprovalPolicy.riskForTool(name, args)
+            if (risk == com.omnicontrol.security.ActionRisk.READ_ONLY ||
+                risk == com.omnicontrol.security.ActionRisk.SENSITIVE
+            ) return
+            val rules = com.omnicontrol.security.ApprovalSettings(this@McpServerService).rules
+            if (rules.mode != com.omnicontrol.security.ApprovalMode.NO_APPROVAL) return
+            if (AutoExecutionState.stopped) return
+            val kind = gateKind(name)
+            audit(
+                strings().action(kind),
+                risk,
+                rules.mode,
+                com.omnicontrol.security.ApprovalReason.MODE_NO_APPROVAL,
+                approved = true,
+                source = "tool",
+                decision = "auto"
+            )
+        }
+
+        private fun gateKind(name: String): String = when (name.removePrefix("omnicontrol_")) {
+            "tap_element" -> "tap"
+            "go_back" -> "back"
+            "long_press", "double_tap", "swipe", "scroll", "press_key", "launch_app" ->
+                name.removePrefix("omnicontrol_")
+            else -> "tap"
         }
 
         private val modeGatedTools = setOf(
@@ -588,17 +721,25 @@ class McpServerService : Service() {
             val sensitiveTarget = connected && AccessibilityController.isSensitiveTarget(
                 x, y, metrics.widthPixels, metrics.heightPixels
             )
-            val modeNeedsApproval = com.omnicontrol.security.ApprovalSettings(this@McpServerService).rules
-                .requiresApproval(
+            val rules = com.omnicontrol.security.ApprovalSettings(this@McpServerService).rules
+            val sensitive = args.optBoolean("sensitive", false) || sensitiveTarget
+            val decision = if (sensitive) {
+                com.omnicontrol.security.ApprovalDecision.ask(
+                    com.omnicontrol.security.ApprovalReason.SENSITIVE_PROTECTED
+                )
+            } else {
+                rules.decision(
                     com.omnicontrol.security.ActionRisk.ROUTINE,
                     trustedMode = TrustedExecutionMode(this@McpServerService).enabled,
                     confirmConsequential = SafetySettings(this@McpServerService).confirmConsequential
                 )
-            val needsApproval = args.optBoolean("sensitive", false) || sensitiveTarget || modeNeedsApproval
-            val approved = !needsApproval || ActionApprovalManager.request(
-                this@McpServerService,
-                "AI requests a tap on a potentially sensitive control. Review the screen before approving."
-            )
+            }
+            val prompt = strings().action("tap", sensitive = sensitive)
+            val approved = if (!decision.required) true else {
+                val result = ActionApprovalManager.request(this@McpServerService, prompt)
+                audit(prompt, if (sensitive) com.omnicontrol.security.ActionRisk.SENSITIVE else com.omnicontrol.security.ActionRisk.ROUTINE, rules.mode, decision.reason, result, "tool")
+                result
+            }
             if (!approved) return toolError(id, "Sensitive tap was denied, timed out, or no approval overlay is active")
             if (!connected) return toolError(id, "Enable OmniControl Accessibility in Android settings first")
             if (FloatingControlService.isRunning) {
@@ -650,8 +791,25 @@ class McpServerService : Service() {
             if (element == null) {
                 return toolError(id, "Element '${elementId.ifBlank { text }}' was not found on screen")
             }
-            if (args.optBoolean("sensitive", false) && !sensitiveApproved(true, "AI wants to tap '${element.label}'.")) {
-                return toolError(id, "Sensitive tap was denied on the phone")
+            val sensitive = args.optBoolean("sensitive", false) || AccessibilityController.isSensitiveTarget(
+                element.centerX.toDouble() / snapshot.width.coerceAtLeast(1),
+                element.centerY.toDouble() / snapshot.height.coerceAtLeast(1),
+                snapshot.width,
+                snapshot.height
+            )
+            if (sensitive) {
+                val rules = com.omnicontrol.security.ApprovalSettings(this@McpServerService).rules
+                val prompt = strings().action("tap", sensitive = true)
+                val approved = sensitiveApproved(true, prompt)
+                audit(
+                    prompt,
+                    com.omnicontrol.security.ActionRisk.SENSITIVE,
+                    rules.mode,
+                    com.omnicontrol.security.ApprovalReason.SENSITIVE_PROTECTED,
+                    approved,
+                    "tool"
+                )
+                if (!approved) return toolError(id, "Sensitive tap was denied on the phone")
             }
             val token = AccessibilityController.changeToken()
             val tapped = AccessibilityController.tapElementById(element.id) ||
@@ -676,20 +834,21 @@ class McpServerService : Service() {
         private fun typeText(id: Any?, args: JSONObject): JSONObject {
             val text = args.optString("text").take(TextEngine.MAX_LENGTH)
             val risk = ExecutionApprovalPolicy.riskForTool("omnicontrol_type_text", args)
-            val needsApproval = com.omnicontrol.security.ApprovalSettings(this@McpServerService).rules
-                .requiresApproval(
-                    risk,
-                    trustedMode = TrustedExecutionMode(this@McpServerService).enabled,
-                    confirmConsequential = SafetySettings(this@McpServerService).confirmConsequential
-                )
-            if (needsApproval && !ActionApprovalManager.request(
-                    this@McpServerService,
-                    if (risk == com.omnicontrol.security.ActionRisk.SENSITIVE)
-                        "AI requests sensitive text entry in the currently focused field."
-                    else "AI wants to type text and submit it to an app."
-                )
-            ) {
-                return toolError(id, "Text entry was denied, timed out, or no approval overlay is active")
+            val rules = com.omnicontrol.security.ApprovalSettings(this@McpServerService).rules
+            val decision = rules.decision(
+                risk,
+                trustedMode = TrustedExecutionMode(this@McpServerService).enabled,
+                confirmConsequential = SafetySettings(this@McpServerService).confirmConsequential
+            )
+            if (decision.required) {
+                val submit = args.optBoolean("submit", false)
+                val sensitive = risk == com.omnicontrol.security.ActionRisk.SENSITIVE
+                val prompt = strings().action("type_text", submit = submit, sensitive = sensitive)
+                val approved = ActionApprovalManager.request(this@McpServerService, prompt)
+                audit(prompt, risk, rules.mode, decision.reason, approved, "tool")
+                if (!approved) {
+                    return toolError(id, "Text entry was denied, timed out, or no approval overlay is active")
+                }
             }
             if (!AccessibilityController.isConnected()) {
                 return toolError(id, "Enable OmniControl Accessibility in Android settings first")
@@ -823,17 +982,19 @@ class McpServerService : Service() {
             val requiresApproval = tasks.requiresPlanApproval(definition)
             var approvedPlanHash = ""
             if (requiresApproval) {
-                val sensitiveSteps = preview.steps.filter { it.sensitive }.map { it.description }
-                val ask = buildString {
-                    append("AI wants to start a ").append(definition.steps.size).append("-step task: ")
-                    append(preview.title.take(80)).append(". ")
-                    if (sensitiveSteps.isNotEmpty()) {
-                        append("It includes sensitive steps: ")
-                        append(sensitiveSteps.take(3).joinToString("; ").take(160)).append(". ")
-                    }
-                    append("Review the plan in the app before you approve.")
-                }
-                if (!ActionApprovalManager.request(this@McpServerService, ask)) {
+                val sensitiveCount = preview.steps.count { it.sensitive }
+                val ask = strings().planPrompt(definition.steps.size, preview.title, sensitiveCount)
+                val approved = ActionApprovalManager.request(this@McpServerService, ask)
+                val rules = com.omnicontrol.security.ApprovalSettings(this@McpServerService).rules
+                audit(
+                    strings().action("step", sensitive = true),
+                    com.omnicontrol.security.ActionRisk.SENSITIVE,
+                    rules.mode,
+                    com.omnicontrol.security.ApprovalReason.SENSITIVE_PROTECTED,
+                    approved,
+                    "plan"
+                )
+                if (!approved) {
                     return toolError(
                         id,
                         "The task plan was denied, timed out, or no approval overlay is active. Nothing started."
@@ -912,3 +1073,12 @@ class McpServerService : Service() {
             newFixedLengthResponse(status, "application/json; charset=utf-8", value.toString())
     }
 }
+
+/** One gated tool call: the prompt, the risk and the reason it asks. */
+private data class ModeGate(
+    val prompt: String,
+    val action: String,
+    val risk: com.omnicontrol.security.ActionRisk,
+    val mode: com.omnicontrol.security.ApprovalMode,
+    val reason: com.omnicontrol.security.ApprovalReason
+)

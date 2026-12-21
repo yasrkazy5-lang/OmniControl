@@ -200,6 +200,14 @@ class TaskManager(private val context: Context) {
             .put("progressPercent", saved.progressPercent)
     }
 
+    /** True only when a valid, plan-bound approval exists for this exact plan. */
+    private fun planIsApproved(definition: TaskDefinition, approvedPlanHash: String): Boolean {
+        if (approvedPlanHash.isBlank()) return false
+        if (!requiresPlanApproval(definition)) return false
+        val expected = ActionPreviewBuilder.build(definition).fingerprint()
+        return approvedPlanHash == expected && PreviewApprovalRegistry.isValid(approvedPlanHash)
+    }
+
     private fun runTask(
         definition: TaskDefinition,
         cancelFlag: AtomicBoolean,
@@ -207,7 +215,12 @@ class TaskManager(private val context: Context) {
         resumeFrom: TaskRun?,
         approvedPlanHash: String = ""
     ) {
-        val stepExecutor = AndroidStepExecutor(context)
+        // The owner's plan approval covers every step of this plan, so the
+        // executor does not ask again for the same action step by step.
+        val stepExecutor = AndroidStepExecutor(
+            context,
+            planApproved = planIsApproved(definition, approvedPlanHash)
+        )
         val run = engine.run(
             definition = definition,
             executor = object : com.omnicontrol.engine.StepExecutor {
@@ -223,7 +236,7 @@ class TaskManager(private val context: Context) {
                 OverlayCommandBus.publishStatus(
                     context,
                     if (updated.status == TaskStatus.RUNNING) "WORKING" else updated.status.name,
-                    "${updated.progressPercent}% · ${updated.currentStep?.description ?: updated.definition.title}",
+                    "",
                     title = updated.definition.title,
                     step = (updated.currentIndex + 1).coerceAtMost(updated.definition.steps.size),
                     total = updated.definition.steps.size,
@@ -245,7 +258,7 @@ class TaskManager(private val context: Context) {
         OverlayCommandBus.publishStatus(
             context,
             if (run.status == TaskStatus.COMPLETED) "DONE" else "ERROR",
-            "${run.progressPercent}% · ${run.lastMessage}",
+            "",
             title = run.definition.title,
             step = run.completedSteps,
             total = run.definition.steps.size,

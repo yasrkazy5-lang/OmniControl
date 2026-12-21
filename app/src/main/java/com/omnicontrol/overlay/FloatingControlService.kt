@@ -22,11 +22,15 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.omnicontrol.MainActivity
-import com.omnicontrol.R
 import com.omnicontrol.drawing.DrawingOverlayService
+import com.omnicontrol.i18n.LanguageSettings
+import com.omnicontrol.i18n.Strings
 import com.omnicontrol.mcp.McpServerService
 import com.omnicontrol.mcp.RelayState
 import com.omnicontrol.security.ActionApprovalManager
+import com.omnicontrol.security.ApprovalMode
+import com.omnicontrol.security.ApprovalSettings
+import com.omnicontrol.security.AutoExecutionState
 import com.omnicontrol.security.PermissionStatus
 import com.omnicontrol.showOngoingControlNotification
 
@@ -56,13 +60,21 @@ class FloatingControlService : Service() {
 
     private var clientName = "AI"
     private var state = "READY"
-    private var message = "Waiting for an AI client"
+    private var message = ""
     private var taskTitle = ""
     private var stepIndex = 0
     private var stepTotal = 0
     private var percent = 0
     private var errorText = ""
+    private var lastApprovalDescription = ""
     private var receiverRegistered = false
+
+    /** Reads the owner's choice every time, so a language change takes effect. */
+    private val strings: Strings
+        get() = Strings(LanguageSettings(this).language)
+
+    private val isRtl: Boolean
+        get() = LanguageSettings(this).language.isRtl
 
     private val commandReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -93,8 +105,17 @@ class FloatingControlService : Service() {
                 }
                 OverlayCommandBus.ACTION_APPROVAL_REQUEST -> {
                     val id = intent.getStringExtra("approvalId") ?: return
-                    val description = intent.getStringExtra("description") ?: "Sensitive action"
+                    val description = intent.getStringExtra("description") ?: strings.bubbleApprovalTitle
                     showApproval(id, description)
+                }
+                OverlayCommandBus.ACTION_LANGUAGE -> {
+                    showOngoingControlNotification(
+                        4102,
+                        strings.bubbleNotificationTitle,
+                        strings.bubbleNotificationBody
+                    )
+                    bubble?.contentDescription = strings.bubbleDescription
+                    rebuildPanel()
                 }
             }
         }
@@ -102,7 +123,11 @@ class FloatingControlService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        showOngoingControlNotification(4102, "OmniControl bubble", "Status, task progress and approvals")
+        showOngoingControlNotification(
+            4102,
+            strings.bubbleNotificationTitle,
+            strings.bubbleNotificationBody
+        )
         if (!PermissionStatus.overlayGranted(this)) {
             stopSelf()
             return
@@ -125,7 +150,8 @@ class FloatingControlService : Service() {
             addAction(OverlayCommandBus.ACTION_STATUS)
             addAction(OverlayCommandBus.ACTION_POINTER)
             addAction(OverlayCommandBus.ACTION_APPROVAL_REQUEST)
-            addAction(OverlayCommandBus.ACTION_CLIENT_IDENTITY)
+                            addAction(OverlayCommandBus.ACTION_CLIENT_IDENTITY)
+            addAction(OverlayCommandBus.ACTION_LANGUAGE)
         }
         if (Build.VERSION.SDK_INT >= 33) {
             registerReceiver(commandReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
@@ -182,7 +208,8 @@ class FloatingControlService : Service() {
             y = (resources.displayMetrics.heightPixels * 0.4f).toInt()
         }
         root.setOnTouchListener(DragTouchListener { togglePanel() })
-        root.contentDescription = "OmniControl bubble"
+        root.contentDescription = strings.bubbleDescription
+        root.layoutDirection = if (isRtl) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
         bubble = root
         windowManager.addView(root, bubbleParams)
     }
@@ -270,7 +297,7 @@ class FloatingControlService : Service() {
             marginStart = dp(10)
         })
         header.addView(TextView(this).apply {
-            text = getString(R.string.bubble_close)
+            text = strings.bubbleClose
             textSize = 9f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.rgb(147, 167, 154))
@@ -329,7 +356,7 @@ class FloatingControlService : Service() {
             visibility = View.GONE
         }
         approvalBox?.addView(TextView(this).apply {
-            text = getString(R.string.bubble_approval_title)
+            text = strings.bubbleApprovalTitle
             textSize = 10f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.rgb(255, 201, 120))
@@ -345,6 +372,7 @@ class FloatingControlService : Service() {
 
         card.addView(actionRow())
 
+        card.layoutDirection = if (isRtl) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
         panel = card
         refreshPanel()
         refreshDot()
@@ -356,22 +384,22 @@ class FloatingControlService : Service() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.END
         }
-        row.addView(panelButton(getString(R.string.bubble_deny), danger = true) {
+        row.addView(panelButton(strings.bubbleDeny, danger = true) {
             val id = approvalId
             val resolved = id.isNotEmpty() && ActionApprovalManager.resolve(id, false)
             approvalId = ""
             state = if (resolved) "DENIED" else "EXPIRED"
-            message = if (resolved) "The action was not performed" else "The approval request expired"
+            message = if (resolved) strings.bubbleDenied else strings.bubbleExpired
             refreshPanel()
             refreshDot()
             if (resolved) removePanel()
         }, LinearLayout.LayoutParams(dp(96), dp(40)).apply { marginEnd = dp(8) })
-        row.addView(panelButton(getString(R.string.bubble_approve), danger = false) {
+        row.addView(panelButton(strings.bubbleApprove, danger = false) {
             val id = approvalId
             val resolved = id.isNotEmpty() && ActionApprovalManager.resolve(id, true)
             approvalId = ""
             state = if (resolved) "APPROVED" else "EXPIRED"
-            message = if (resolved) "Executing the approved action" else "The approval request expired"
+            message = if (resolved) strings.bubbleApproved else strings.bubbleExpired
             refreshPanel()
             refreshDot()
             if (resolved) removePanel()
@@ -385,28 +413,43 @@ class FloatingControlService : Service() {
             setPadding(0, dp(12), 0, 0)
         }
         val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        top.addView(panelButton("DRAW", danger = false) {
+        top.addView(panelButton(strings.bubbleDraw, danger = false) {
             removePanel()
             runCatching { DrawingOverlayService.start(this@FloatingControlService) }
             state = "DRAWING"
-            message = "Draw on the screen, then tap DONE"
+            message = strings.bubbleDrawingHint
             refreshDot()
         }, LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(8) })
-        top.addView(panelButton("OPEN APP", danger = false) {
+        top.addView(panelButton(strings.bubbleOpenApp, danger = false) {
             removePanel()
             startActivity(Intent(this@FloatingControlService, MainActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             })
             state = "READY"
-            message = "Waiting for an AI client"
+            message = strings.bubbleWaiting
             refreshDot()
         }, LinearLayout.LayoutParams(0, dp(40), 1f))
         column.addView(top)
-        column.addView(panelButton("STOP ALL TASKS", danger = true) {
+        // The quick stop of no-approval mode: one tap cancels the run and
+        // blocks every following step.
+        if (ApprovalSettings(this).rules.mode == ApprovalMode.NO_APPROVAL &&
+            !AutoExecutionState.stopped
+        ) {
+            column.addView(panelButton(strings.bubbleStopAuto, danger = true) {
+                McpServerService.stopAutomaticExecution()
+                removePanel()
+                state = "STOPPED"
+                message = strings.bubbleAutoStopped
+                refreshDot()
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40)).apply {
+                topMargin = dp(8)
+            })
+        }
+        column.addView(panelButton(strings.bubbleStopAll, danger = true) {
             McpServerService.emergencyStop()
             removePanel()
             state = "STOPPED"
-            message = "All tasks cancelled. Remote control is off."
+            message = strings.bubbleStopped
             refreshDot()
         }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40)).apply {
             topMargin = dp(8)
@@ -429,6 +472,31 @@ class FloatingControlService : Service() {
             setOnClickListener { onClick() }
         }
 
+    /** Rebuilds the open panel in the current language without losing state. */
+    private fun rebuildPanel() {
+        val hadPanel = panel != null
+        val pendingApproval = approvalId.isNotEmpty()
+        val description = lastApprovalDescription
+        removePanel()
+        if (!hadPanel && !pendingApproval) return
+        showPanel()
+        if (pendingApproval) showApproval(approvalId, description)
+    }
+
+    private fun localizedState(raw: String): String = when (raw.uppercase()) {
+        "READY" -> strings.bubbleStateReady
+        "WORKING" -> strings.bubbleStateWorking
+        "DONE" -> strings.bubbleStateDone
+        "ERROR" -> strings.bubbleStateError
+        "WAITING" -> strings.bubbleStateWaiting
+        "APPROVED" -> strings.bubbleStateApproved
+        "DENIED" -> strings.bubbleStateDenied
+        "EXPIRED" -> strings.bubbleStateExpired
+        "DRAWING" -> strings.bubbleStateDrawing
+        "STOPPED" -> strings.bubbleStateStopped
+        else -> raw
+    }
+
     private fun refreshPanel() {
         val stateLabel = state.uppercase()
         val color = when (stateLabel) {
@@ -438,22 +506,19 @@ class FloatingControlService : Service() {
             else -> Color.rgb(147, 167, 154)
         }
         panelState?.apply {
-            text = stateLabel
+            text = localizedState(stateLabel)
             setTextColor(color)
         }
         panelTitle?.text = when {
             taskTitle.isNotBlank() -> taskTitle
-            stateLabel == "READY" -> "Ready"
-            stateLabel == "DRAWING" -> "Screen drawing"
+            stateLabel == "READY" -> strings.bubbleReady
+            stateLabel == "DRAWING" -> strings.screenDrawing
             else -> "OmniControl"
         }
         panelMeta?.text = buildString {
-            append(if (RelayState.connected) "Relay online" else "Relay offline")
+            append(if (RelayState.connected) strings.bubbleRelayOnline else strings.bubbleRelayOffline)
             if (stepTotal > 0) {
-                append("  ·  Step ")
-                append(stepIndex.coerceAtLeast(1))
-                append(" of ")
-                append(stepTotal)
+                append("  ·  ").append(strings.stepOf(stepIndex.coerceAtLeast(1), stepTotal))
                 if (percent >= 0) {
                     append("  ·  ")
                     append(percent)
@@ -461,9 +526,18 @@ class FloatingControlService : Service() {
                 }
             }
         }
-        panelText?.text = message.ifBlank { "No message yet." }
+        panelText?.text = message.ifBlank {
+            when (stateLabel) {
+                "WORKING" -> strings.bubbleWorking
+                "DONE" -> strings.bubbleDone
+                "ERROR" -> strings.bubbleError
+                else -> strings.bubbleWaiting
+            }
+        }
         panelError?.visibility = if (errorText.isNotBlank()) View.VISIBLE else View.GONE
-        panelError?.text = errorText
+        panelError?.text = if (errorText.isNotBlank()) {
+            strings.failure(errorText.uppercase().replace(' ', '_'))
+        } else ""
         progress?.apply {
             value = when {
                 percent >= 0 -> percent / 100f
@@ -478,12 +552,13 @@ class FloatingControlService : Service() {
 
     private fun showApproval(id: String, description: String) {
         approvalId = id
+        lastApprovalDescription = description
         val hadPanel = panel != null
         if (!hadPanel) showPanel()
         approvalText?.text = description
         approvalBox?.visibility = View.VISIBLE
         state = "WAITING"
-        message = "Approval needed before the AI continues"
+        message = strings.bubbleWaitingApproval
         panel?.let { card ->
             // Show the newest request at once.
             if (card.parent == null) runCatching { windowManager.addView(card, card.layoutParams) }

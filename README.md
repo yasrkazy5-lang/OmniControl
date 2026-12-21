@@ -12,7 +12,7 @@ OmniControl is an Android-side agent that exposes a device-specific MCP endpoint
 6. The device submits the decision with its device credential. The relay issues a short-lived authorization code, the waiting browser page is sent to the client's redirect URI, and the client exchanges the code (with PKCE verification) for a short-lived access token and a rotating refresh token.
 7. Authorized MCP requests are relayed to the local loopback MCP server at `127.0.0.1:8765/mcp`.
 
-There is no pairing code to type, no token to copy, and no manual bearer-token mode.
+There is no pairing code to type. OAuth approval stays the default. An optional **Bearer Token** is also available for clients that send an `Authorization` header; see `docs/BEARER_TOKEN.md`. Existing OAuth connections are unchanged.
 
 ## Endpoints
 
@@ -22,6 +22,8 @@ Public Worker routes (all per-device):
 - `GET /.well-known/oauth-protected-resource/mcp/<DEVICE_ID>`
 - `GET /.well-known/oauth-authorization-server/oauth/<DEVICE_ID>`
 - `POST /oauth/<DEVICE_ID>/register` — Dynamic Client Registration (public PKCE clients); ChatGPT CIMD is also supported
+- `POST|GET /device/<DEVICE_ID>/bearer-token` — issue or read the optional device bearer token (device-credential authenticated)
+- `POST /device/<DEVICE_ID>/bearer-token/revoke` — revoke the bearer token
 - `GET /oauth/<DEVICE_ID>/authorize`
 - `GET /oauth/<DEVICE_ID>/consent?request_id=…` — waiting page only
 - `GET /oauth/<DEVICE_ID>/consent/status?request_id=…` — polling endpoint for the waiting page
@@ -74,7 +76,7 @@ The staging Worker is deployed with its own Durable Object namespace. Production
 
 ## Tests
 
-- `node --test cloudflare/oauth.test.mjs` — 23 unit tests (registration, credential auth, request delivery, approval, denial, PKCE, expiry, revocation, multi-device isolation, reconnection, repeated attempts, CIMD, metadata, legacy endpoint removal).
+- `node --test cloudflare/oauth.test.mjs cloudflare/bearer.test.mjs` — 34 unit tests (the 23 OAuth tests above plus bearer issue/status/use/reject/revoke/re-issue, cross-device isolation, credential separation and no-secret-logging).
 - `BASE_URL=http://127.0.0.1:8787 node cloudflare/e2e.mjs` — 15 live end-to-end steps against a running Worker (real HTTP + WebSocket) simulating the device, the MCP client and the waiting browser.
 - CI runs both, then validates the Worker bundle and builds the debug APK.
 

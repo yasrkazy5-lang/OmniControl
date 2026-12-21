@@ -15,6 +15,11 @@ const DECISION_RETENTION_MS = 2 * 60 * 1000;
 const AUTH_CODE_TTL_MS = 60 * 1000;
 const ACCESS_TOKEN_TTL_MS = 60 * 60 * 1000;
 const REFRESH_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+// Optional copy-paste bearer token. It is long-lived but still bounded and it
+// is bound to one device, one audience and the "mcp" scope. Only its SHA-256
+// hash is stored. The legacy OAuth access tokens above stay unchanged.
+const BEARER_TOKEN_TTL_MS = 180 * 24 * 60 * 60 * 1000;
+const BEARER_TOKEN_KEY = "bearerToken";
 const MAX_PENDING_PER_DEVICE = 8;
 const MAX_CLIENTS_PER_DEVICE = 64;
 const encoder = new TextEncoder();
@@ -112,6 +117,9 @@ export class DeviceRelay {
     if (path === "/clients" && request.method === "GET") return this.listClients(request, deviceId);
     if (path === "/revoke" && request.method === "POST") return this.revokeTokens(request, deviceId);
     if (path === "/status" && request.method === "GET") return this.deviceStatus(request, deviceId);
+    if (path === "/bearer-token" && request.method === "POST") return this.issueBearerToken(request, deviceId);
+    if (path === "/bearer-token" && request.method === "GET") return this.bearerTokenStatus(request, deviceId);
+    if (path === "/bearer-token/revoke" && request.method === "POST") return this.revokeBearerToken(request, deviceId);
     if (path === "/oauth/register" && request.method === "POST") return this.registerClient(request);
     if (path === "/oauth/authorize" && request.method === "GET") return this.authorize(request, deviceId);
     if (path === "/oauth/consent" && request.method === "GET") return this.consentPage(request);
@@ -360,6 +368,71 @@ export class DeviceRelay {
       active_clients: clients.size,
       server_time: now
     });
+  }
+
+  // ---- optional device bearer token ---------------------------------------
+
+  // Issues (or re-issues) the single copy-paste bearer token for this device.
+  // The raw token is returned once so the owner can copy it; only its hash and
+  // a non-secret preview are stored. Device registration is required, so a
+  // bearer token can never be created before the device credential is bound.
+  async issueBearerToken(request, deviceId) {
+    const auth = await this.authenticateDevice(request);
+    if (!auth.ok) return auth.response;
+    const token = randomToken(32);
+    const tokenHash = await sha256(token);
+    const now = Date.now();
+    const record = {
+      tokenHash,
+      preview: token.slice(-4),
+      deviceId,
+      scope: "mcp",
+      aud: uOrigin(request) + "/mcp/" + deviceId,
+      createdAt: now,
+      expiresAt: now + BEARER_TOKEN_TTL_MS
+    };
+    // A new issue replaces the previous record, so the old token stops working.
+    await this.state.storage.put(BEARER_TOKEN_KEY, record);
+    console.log(JSON.stringify({ event: "bearer_token_issued", deviceId }));
+    return json({
+      token,
+      token_type: "Bearer",
+      scope: record.scope,
+      preview: record.preview,
+      created_at: now,
+      expires_at: record.expiresAt,
+      authorization_header: "Authorization: Bearer " + token
+    }, 201);
+  }
+
+  // Reports whether a token exists, without ever returning its value. The
+  // Android app uses this to refresh its status and to clear a stale local copy.
+  async bearerTokenStatus(request, deviceId) {
+    const auth = await this.authenticateDevice(request);
+    if (!auth.ok) return auth.response;
+    const record = await this.state.storage.get(BEARER_TOKEN_KEY);
+    if (!record) return json({ device_id: deviceId, has_token: false });
+    const now = Date.now();
+    if (record.expiresAt <= now) {
+      await this.state.storage.delete(BEARER_TOKEN_KEY);
+      return json({ device_id: deviceId, has_token: false, expired: true });
+    }
+    return json({
+      device_id: deviceId,
+      has_token: true,
+      preview: record.preview,
+      scope: record.scope,
+      created_at: record.createdAt,
+      expires_at: record.expiresAt
+    });
+  }
+
+  async revokeBearerToken(request, deviceId) {
+    const auth = await this.authenticateDevice(request);
+    if (!auth.ok) return auth.response;
+    await this.state.storage.delete(BEARER_TOKEN_KEY);
+    console.log(JSON.stringify({ event: "bearer_token_revoked", deviceId }));
+    return json({ device_id: deviceId, revoked: true, has_token: false });
   }
 
   // ---- OAuth 2.1 authorization server --------------------------------------
@@ -630,9 +703,25 @@ export class DeviceRelay {
     if (request.method !== "POST") return json({ error: "method_not_allowed" }, 405, { allow: "POST" });
     const token = bearer(request);
     if (!token) return challenge();
+    const audience = publicOrigin + "/mcp/" + deviceId;
     const hash = await sha256(token);
+    // Method 1 (legacy): OAuth 2.1 access token. This path is unchanged.
     const record = await this.state.storage.get("oauth-token:" + hash);
-    if (!record || record.expiresAt < Date.now() || record.aud !== publicOrigin + "/mcp/" + deviceId) return challenge();
+    const oauthOk = !!record && record.expiresAt >= Date.now() && record.aud === audience &&
+      String(record.scope || "").split(/\s+/).includes("mcp");
+    // Method 2 (optional): device bearer token. It is checked only when no OAuth
+    // token matched, so existing OAuth clients keep working exactly as before.
+    let bearerOk = false;
+    if (!oauthOk) {
+      const bearerRecord = await this.state.storage.get(BEARER_TOKEN_KEY);
+      bearerOk = !!bearerRecord &&
+        bearerRecord.expiresAt >= Date.now() &&
+        bearerRecord.deviceId === deviceId &&
+        bearerRecord.aud === audience &&
+        String(bearerRecord.scope || "").split(/\s+/).includes("mcp") &&
+        timingSafeEqual(bearerRecord.tokenHash, hash);
+    }
+    if (!oauthOk && !bearerOk) return challenge();
     const activeSocket = this.openSockets()[0];
     if (!activeSocket) return json({ error: "Android device is offline" }, 503);
     const body = await request.text();
@@ -703,8 +792,9 @@ export default {
     const serverMeta = url.pathname.match(/^\/\.well-known\/oauth-authorization-server\/oauth\/(OC-[A-F0-9]{32})$/i);
     const oauth = url.pathname.match(/^\/oauth\/(OC-[A-F0-9]{32})\/(register|authorize|consent|consent\/status|token)$/i);
     const device = url.pathname.match(/^\/device\/(OC-[A-F0-9]{32})\/(register|pending|approve|clients|revoke|status|connect)$/i);
+    const bearerToken = url.pathname.match(/^\/device\/(OC-[A-F0-9]{32})\/bearer-token(\/revoke)?$/i);
     const mcp = url.pathname.match(/^\/mcp\/(OC-[A-F0-9]{32})$/i);
-    const deviceId = (resourceMeta?.[1] || serverMeta?.[1] || oauth?.[1] || device?.[1] || mcp?.[1] || "").toUpperCase();
+    const deviceId = (resourceMeta?.[1] || serverMeta?.[1] || oauth?.[1] || device?.[1] || bearerToken?.[1] || mcp?.[1] || "").toUpperCase();
     if (!deviceId) return json({ error: "Not found" }, 404);
     const origin = url.origin;
     const stub = env.DEVICE_RELAY.get(env.DEVICE_RELAY.idFromName(deviceId));
@@ -745,6 +835,7 @@ export default {
       const map = { register: "/register", pending: "/pending", approve: "/approve", clients: "/clients", revoke: "/revoke", status: "/status", connect: "/connect" };
       return forward(map[device[2]]);
     }
+    if (bearerToken) return forward(bearerToken[2] ? "/bearer-token/revoke" : "/bearer-token");
     if (mcp) return forward("/mcp");
     return json({ error: "Not found" }, 404);
   }

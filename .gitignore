@@ -8,3 +8,6 @@ local.properties
 *.log
 
 .kotlin/
+keystore.properties
+releases/
+keystore/

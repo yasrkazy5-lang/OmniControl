@@ -3,10 +3,11 @@ package com.omnicontrol.security
 import android.content.Context
 
 /**
- * The three owner-selectable approval modes.
+ * The four owner-selectable approval modes.
  *
  * The rules are Android-free and tested with a truth table. A sensitive action
- * is never executed without an explicit on-phone approval in any mode.
+ * is never executed without an explicit on-phone approval in any mode, not even
+ * in no-approval mode.
  */
 enum class ApprovalMode {
     /** Routine actions run at once; consequential actions follow the safety switch. */
@@ -16,18 +17,57 @@ enum class ApprovalMode {
     EVERY_ACTION,
 
     /** The owner picks which classes of action may run without an approval. */
-    CUSTOM;
+    CUSTOM,
+
+    /**
+     * Independent mode: every non-sensitive action runs at once with no bubble
+     * prompt. It ignores the trusted-mode switch and the consequential
+     * confirmation switch. Sensitive actions still ask, and the owner can stop
+     * automatic execution at once from the bubble.
+     */
+    NO_APPROVAL;
 
     val label: String
         get() = when (this) {
             AUTOMATIC -> "Automatic"
             EVERY_ACTION -> "Approve every action"
             CUSTOM -> "Custom rules"
+            NO_APPROVAL -> "No approval"
         }
 
     companion object {
         fun fromName(value: String?): ApprovalMode =
             entries.firstOrNull { it.name.equals(value, ignoreCase = true) } ?: AUTOMATIC
+    }
+}
+
+/** Why a decision was reached. The audit log stores this code. */
+enum class ApprovalReason {
+    NONE,
+    SENSITIVE_PROTECTED,
+    MODE_EVERY_ACTION,
+    CONFIRM_CONSEQUENTIAL,
+    CUSTOM_ROUTINE_ASKS,
+    CUSTOM_CONSEQUENTIAL_ASKS,
+    MODE_AUTOMATIC,
+    READ_ONLY,
+    EMERGENCY,
+
+    /** No-approval mode ran the action with no prompt. */
+    MODE_NO_APPROVAL,
+
+    /** The owner stopped automatic execution, so the action did not run. */
+    NO_APPROVAL_STOPPED,
+
+    /** The owner already approved the whole plan that contains this step. */
+    PLAN_APPROVED
+}
+
+/** One approval outcome: whether the gate asks, and the reason it does. */
+data class ApprovalDecision(val required: Boolean, val reason: ApprovalReason) {
+    companion object {
+        fun allow(reason: ApprovalReason) = ApprovalDecision(false, reason)
+        fun ask(reason: ApprovalReason) = ApprovalDecision(true, reason)
     }
 }
 
@@ -38,27 +78,55 @@ data class ApprovalRules(
     val autoAllowConsequential: Boolean = false
 ) {
     /**
-     * Sensitive actions always need approval. Read-only actions never do.
-     * Trusted mode removes repeated approvals for non-sensitive actions only.
+     * The single decision used by every execution path.
+     *
+     * The owner's mode always wins: trusted mode only relaxes the optional
+     * "confirm consequential actions" switch in automatic mode. It never turns
+     * "approve every action" into automatic, and it never approves a sensitive
+     * action.
      */
+    fun decision(
+        risk: ActionRisk,
+        trustedMode: Boolean,
+        confirmConsequential: Boolean,
+        /** True when the owner pressed the stop switch of no-approval mode. */
+        stopped: Boolean = false
+    ): ApprovalDecision = when {
+        // A sensitive action always asks, in every mode and after a stop too.
+        risk == ActionRisk.SENSITIVE ->
+            ApprovalDecision.ask(ApprovalReason.SENSITIVE_PROTECTED)
+        risk == ActionRisk.READ_ONLY ->
+            ApprovalDecision.allow(ApprovalReason.READ_ONLY)
+        risk == ActionRisk.EMERGENCY ->
+            ApprovalDecision.allow(ApprovalReason.EMERGENCY)
+        mode == ApprovalMode.NO_APPROVAL ->
+            if (stopped) ApprovalDecision.ask(ApprovalReason.NO_APPROVAL_STOPPED)
+            else ApprovalDecision.allow(ApprovalReason.MODE_NO_APPROVAL)
+        mode == ApprovalMode.EVERY_ACTION ->
+            ApprovalDecision.ask(ApprovalReason.MODE_EVERY_ACTION)
+        mode == ApprovalMode.AUTOMATIC ->
+            if (risk == ActionRisk.CONSEQUENTIAL && confirmConsequential && !trustedMode) {
+                ApprovalDecision.ask(ApprovalReason.CONFIRM_CONSEQUENTIAL)
+            } else {
+                ApprovalDecision.allow(ApprovalReason.MODE_AUTOMATIC)
+            }
+        else -> when (risk) {
+            ActionRisk.ROUTINE ->
+                if (autoAllowRoutine) ApprovalDecision.allow(ApprovalReason.MODE_AUTOMATIC)
+                else ApprovalDecision.ask(ApprovalReason.CUSTOM_ROUTINE_ASKS)
+            ActionRisk.CONSEQUENTIAL ->
+                if (autoAllowConsequential) ApprovalDecision.allow(ApprovalReason.MODE_AUTOMATIC)
+                else ApprovalDecision.ask(ApprovalReason.CUSTOM_CONSEQUENTIAL_ASKS)
+            else -> ApprovalDecision.allow(ApprovalReason.MODE_AUTOMATIC)
+        }
+    }
+
     fun requiresApproval(
         risk: ActionRisk,
         trustedMode: Boolean,
-        confirmConsequential: Boolean
-    ): Boolean {
-        if (risk == ActionRisk.SENSITIVE) return true
-        if (risk == ActionRisk.READ_ONLY || risk == ActionRisk.EMERGENCY) return false
-        if (trustedMode) return false
-        return when (mode) {
-            ApprovalMode.AUTOMATIC -> risk == ActionRisk.CONSEQUENTIAL && confirmConsequential
-            ApprovalMode.EVERY_ACTION -> true
-            ApprovalMode.CUSTOM -> when (risk) {
-                ActionRisk.ROUTINE -> !autoAllowRoutine
-                ActionRisk.CONSEQUENTIAL -> !autoAllowConsequential
-                else -> false
-            }
-        }
-    }
+        confirmConsequential: Boolean,
+        stopped: Boolean = false
+    ): Boolean = decision(risk, trustedMode, confirmConsequential, stopped).required
 
     fun describe(): String = when (mode) {
         ApprovalMode.AUTOMATIC ->
@@ -69,6 +137,8 @@ data class ApprovalRules(
             "Routine " + (if (autoAllowRoutine) "run automatically" else "ask first") +
                 ", consequential " + (if (autoAllowConsequential) "run automatically" else "ask first") +
                 ". Sensitive actions always ask."
+        ApprovalMode.NO_APPROVAL ->
+            "Every non-sensitive action runs at once with no prompt. Sensitive actions always ask."
     }
 }
 
@@ -90,12 +160,57 @@ object StepApprovalPolicy {
         }
     }
 
+    fun decision(
+        step: com.omnicontrol.engine.TaskStep,
+        rules: ApprovalRules,
+        trustedMode: Boolean,
+        confirmConsequential: Boolean,
+        stopped: Boolean = false
+    ): ApprovalDecision = rules.decision(riskOf(step), trustedMode, confirmConsequential, stopped)
+
+    /**
+     * A plan the owner approved covers its steps, so one task asks once.
+     * No-approval mode is the exception: a sensitive step always asks at the
+     * moment it runs, even inside an approved plan.
+     */
     fun requiresApproval(
         step: com.omnicontrol.engine.TaskStep,
         rules: ApprovalRules,
         trustedMode: Boolean,
-        confirmConsequential: Boolean
-    ): Boolean = rules.requiresApproval(riskOf(step), trustedMode, confirmConsequential)
+        confirmConsequential: Boolean,
+        stopped: Boolean = false,
+        planApproved: Boolean = false
+    ): Boolean {
+        if (planApproved) {
+            val sensitive = riskOf(step) == ActionRisk.SENSITIVE
+            if (!(sensitive && rules.mode == ApprovalMode.NO_APPROVAL)) return false
+        }
+        return decision(step, rules, trustedMode, confirmConsequential, stopped).required
+    }
+}
+
+/**
+ * The runtime stop switch of no-approval mode.
+ *
+ * It is not persisted on purpose: the saved mode survives a restart, and a new
+ * process starts with automatic execution armed again. The owner stops it from
+ * the bubble or from the settings screen.
+ */
+object AutoExecutionState {
+    @Volatile
+    var stopped: Boolean = false
+        private set
+
+    fun stop() {
+        stopped = true
+    }
+
+    fun rearm() {
+        stopped = false
+    }
+
+    /** True only while no-approval mode is selected and the owner did not stop it. */
+    fun isRunning(mode: ApprovalMode): Boolean = mode == ApprovalMode.NO_APPROVAL && !stopped
 }
 
 /** Persists the approval mode and the custom rules. */

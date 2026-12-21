@@ -23,6 +23,8 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.omnicontrol.security.PermissionStatus
+import com.omnicontrol.i18n.LanguageSettings
+import com.omnicontrol.i18n.Strings
 import com.omnicontrol.showOngoingControlNotification
 import org.json.JSONArray
 import kotlin.math.abs
@@ -39,6 +41,9 @@ import kotlin.math.hypot
  * that closes by itself.
  */
 class DrawingOverlayService : Service() {
+    private val strings: Strings
+        get() = Strings(LanguageSettings(this).language)
+
     private lateinit var windowManager: WindowManager
     private var root: FrameLayout? = null
     private var canvasView: DrawingView? = null
@@ -54,7 +59,11 @@ class DrawingOverlayService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        showOngoingControlNotification(4103, "Screen drawing", "Draw over the screen, then tap DONE")
+        showOngoingControlNotification(
+            4103,
+            strings.drawingNotificationTitle,
+            strings.drawingNotificationBody
+        )
         if (!PermissionStatus.overlayGranted(this)) {
             stopSelf()
             return
@@ -114,6 +123,8 @@ class DrawingOverlayService : Service() {
     private fun buildToolbar(): View {
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            layoutDirection = if (LanguageSettings(this@DrawingOverlayService).language.isRtl)
+                View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
             setPadding(dp(12), dp(10), dp(12), dp(18))
             background = GradientDrawable().apply {
                 setColor(Color.argb(232, 6, 12, 9))
@@ -127,7 +138,7 @@ class DrawingOverlayService : Service() {
         }
         val toolButtons = mutableMapOf<DrawTool, TextView>()
         DrawTool.entries.forEach { entry ->
-            val button = toolbarButton(entry.label()) {
+            val button = toolbarButton(strings.drawingTool(entry.label())) {
                 tool = entry
                 toolButtons.forEach { (key, value) -> styleTool(value, key == tool) }
                 canvasView?.activeTool = tool
@@ -160,7 +171,7 @@ class DrawingOverlayService : Service() {
         }
         colorButton.setTextColor(strokeColor)
         actions.addView(colorButton, LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(6) })
-        actions.addView(toolbarButton("SIZE") {
+        actions.addView(toolbarButton(strings.drawSize) {
             strokeWidth = when {
                 abs(strokeWidth - 0.008f) < 0.001f -> 0.014f
                 abs(strokeWidth - 0.014f) < 0.001f -> 0.022f
@@ -168,11 +179,11 @@ class DrawingOverlayService : Service() {
             }
             canvasView?.activeWidth = strokeWidth
         }, LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(6) })
-        actions.addView(toolbarButton("UNDO") { undo() }, LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(6) })
-        actions.addView(toolbarButton("REDO") { redo() }, LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(6) })
-        actions.addView(toolbarButton("CLEAR") { clear() }, LinearLayout.LayoutParams(0, dp(40), 1f))
+        actions.addView(toolbarButton(strings.drawUndo) { undo() }, LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(6) })
+        actions.addView(toolbarButton(strings.drawRedo) { redo() }, LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(6) })
+        actions.addView(toolbarButton(strings.drawClear) { clear() }, LinearLayout.LayoutParams(0, dp(40), 1f))
         column.addView(actions)
-        column.addView(toolbarButton("DONE") { stopSelf() }, LinearLayout.LayoutParams(
+        column.addView(toolbarButton(strings.drawDone) { stopSelf() }, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, dp(44)
         ).apply { topMargin = dp(8) })
         return column
