@@ -73,6 +73,21 @@ class McpToolCatalogTest {
     }
 
     @Test
+    fun `read_screen also offers the real screen image`() {
+        val tool = (0 until tools.length())
+            .map { tools.getJSONObject(it) }
+            .first { it.getString("name") == "omnicontrol_read_screen" }
+        val description = tool.getString("description")
+        assertTrue(description.contains("image/jpeg"))
+        assertTrue(description.contains("includeImage=false"))
+        // A client that cached the old tool list can still ask for the image.
+        val properties = tool.getJSONObject("inputSchema").getJSONObject("properties")
+        assertTrue(properties.has("includeImage"))
+        assertTrue(properties.has("quality"))
+        assertTrue(properties.has("scale"))
+    }
+
+    @Test
     fun `image tool result carries mcp image content`() {
         val reply = McpProtocol.toolResultWithImage(7, "meta", "image/jpeg", "QUJD")
         val content = reply.getJSONObject("result").getJSONArray("content")

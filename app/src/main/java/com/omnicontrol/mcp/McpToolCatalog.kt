@@ -20,8 +20,12 @@ object McpToolCatalog {
         // ---- existing tools (unchanged names/schemas) ----
         tools.put(tool(
             "omnicontrol_read_screen",
-            "Reads visible accessibility text, editable fields, clickable labels, and screen bounds. Requires Accessibility permission; may expose private on-screen content to the connected AI.",
-            obj()
+            "Reads visible accessibility text, editable fields, clickable labels, and screen bounds, and also returns the real screen image as an MCP image content block (type=image, mimeType=image/jpeg) after the text block, so the model can LOOK at the screen. Requires Accessibility permission; may expose private on-screen content to the connected AI. Set includeImage=false for text only.",
+            obj(
+                "includeImage" to prop("boolean"),
+                "quality" to prop("integer").put("minimum", 30).put("maximum", 100),
+                "scale" to prop("number").put("minimum", 0.1).put("maximum", 1.0)
+            )
         ))
         tools.put(tool(
             "omnicontrol_device_status",
@@ -188,7 +192,7 @@ object McpToolCatalog {
         ))
         tools.put(tool(
             "omnicontrol_get_screenshot",
-            "Returns the real current screen as an MCP image so the model can LOOK at it. The tool result contains an image content block (type=image, mimeType=image/jpeg, base64 data) from the phone's active screen-capture session, plus text metadata: real image width/height, display width/height, scaleX/scaleY, freshness, age and capture time. Use it before and after visual tasks, together with omnicontrol_read_screen for text and element bounds. It never returns base64 inside a text field. If capture is off, it returns an error and no image.",
+            "Returns only the real current screen as an MCP image so the model can LOOK at it. The tool result contains an image content block (type=image, mimeType=image/jpeg, base64 data) from the phone's active screen-capture session, plus text metadata: real image width/height, display width/height, scaleX/scaleY, freshness, age and capture time. Use it before and after visual tasks, together with omnicontrol_read_screen for text and element bounds. It never returns base64 inside a text field. If capture is off, it returns an error and no image.",
             obj(
                 "quality" to prop("integer").put("minimum", 30).put("maximum", 100),
                 "scale" to prop("number").put("minimum", 0.1).put("maximum", 1.0),

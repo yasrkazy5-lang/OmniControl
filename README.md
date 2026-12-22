@@ -74,9 +74,11 @@ The staging Worker is deployed with its own Durable Object namespace. Production
 - Approval notifications (`IMPORTANCE_HIGH`) include Approve/Deny actions; Android 13+ asks for notification permission on first launch.
 - Existing MCP tools and device-control features are unchanged (device status, list/launch apps, read screen, tap, type text, go back, floating bubble, sensitive-action approval, emergency stop).
 
-## OC Live engine (0.8.1)
+## OC Live engine (0.8.2)
 
-- **Dedicated visual tool.** `omnicontrol_get_screenshot` returns the current screen as a real MCP `image` content block (`type: image`, `mimeType: image/jpeg`, base64 `data`) plus text metadata. `omnicontrol_read_screen` stays unchanged for text and accessibility bounds; use both together. `omnicontrol_screenshot` is kept as a compatible alias.
+- **Dedicated visual tool.** `omnicontrol_get_screenshot` returns the current screen as a real MCP `image` content block (`type: image`, `mimeType: image/jpeg`, base64 `data`) plus text metadata. `omnicontrol_screenshot` is kept as a compatible alias.
+- **Image from the old tool too.** `omnicontrol_read_screen` keeps its exact text answer and adds the real screen image after it, so a client that cached an older tool list still gets a picture. Send `includeImage=false` for text only.
+- **Fast capture.** A static screen sends no new frame to MediaProjection, so the phone now reuses a frame younger than 700 ms and never waits more than 1.8 s. Gesture confirmation waits 600 ms instead of 900 ms.
 - **Size guard.** The phone measures the full reply before sending. If it is above the relay limit, it captures again with a smaller raw budget. If no frame fits, it returns an error and no image.
 - **Real image content.** `omnicontrol_screenshot` returns an MCP `image` content block (`mimeType: image/jpeg`, base64 `data`), not base64 in a text field. `omnicontrol_screen_snapshot` and `omnicontrol_understand_screen` accept `includeImage=true` to return the accessibility tree and the screen image in one result.
 - **Relay-safe frames.** Every frame is resized and re-encoded until raw JPEG plus base64 and JSON stay under the 1 MiB WebSocket message limit. Default raw budget is 700 KB (`maxBytes` 90000..700000).

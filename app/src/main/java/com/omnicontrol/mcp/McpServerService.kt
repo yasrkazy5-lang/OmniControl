@@ -105,6 +105,11 @@ class McpServerService : Service() {
     companion object {
         private const val TAG = "OmniControlMcp"
         /** Keep one reply under the relay's 1 MiB WebSocket message ceiling. */
+        /**
+         * Never block a tool call for seconds on a static screen. The capture
+         * service returns the newest frame at once when it is still young.
+         */
+        private const val FAST_CAPTURE_TIMEOUT_MS = 1_800L
         private const val MAX_MCP_REPLY_BYTES = 1_000_000
         @Volatile var isRunning: Boolean = false
             private set
@@ -409,7 +414,11 @@ class McpServerService : Service() {
                 if (!AccessibilityController.isConnected()) {
                     toolError(id, "Enable OmniControl Accessibility in Android settings first")
                 } else {
-                    toolResult(id, AccessibilityController.readScreen())
+                    val text = AccessibilityController.readScreen()
+                    // Clients that cached the old tool list can only call this
+                    // tool, so the real screen image travels with the text.
+                    // Set includeImage=false to get text only.
+                    screenTextWithImage(id, text, args)
                 }
             }
             "omnicontrol_device_status" -> toolResult(id, deviceStatus().toString())
@@ -778,7 +787,7 @@ class McpServerService : Service() {
             name: String,
             tokenBefore: Long,
             completed: Boolean,
-            timeoutMs: Long = 900L
+            timeoutMs: Long = 600L
         ): JSONObject {
             if (!completed) return toolError(id, "Android did not complete the $name gesture")
             val changed = AccessibilityController.awaitScreenChange(tokenBefore, timeoutMs)
@@ -951,7 +960,7 @@ class McpServerService : Service() {
             // WebSocket. Shrink the raw budget and try again instead of
             // sending a reply that cannot arrive.
             for (attempt in 0..2) {
-                val fresh = request(quality, scale, 5000L, maxBytes) ?: break
+                val fresh = request(quality, scale, FAST_CAPTURE_TIMEOUT_MS, maxBytes) ?: break
                 val base64 = Base64.encodeToString(fresh.jpeg, Base64.NO_WRAP)
                 val candidate = McpProtocol.toolResultWithImage(
                     id, imageSummary(fresh).toString(), "image/jpeg", base64
@@ -1035,6 +1044,33 @@ class McpServerService : Service() {
         }
 
         /**
+         * Text-only reply plus the real screen image in the same result.
+         * The first content block stays exactly the caller's text, so older
+         * clients keep working. When capture is off, the reply is text only.
+         */
+        private fun screenTextWithImage(id: Any?, text: String, args: JSONObject): JSONObject {
+            if (!args.optBoolean("includeImage", true)) return toolResult(id, text)
+            val request = ScreenCaptureState.captureRequest ?: return toolResult(id, text)
+            val budget = com.omnicontrol.capture.ScreenImage.rawBudgetForText(text.length)
+            val frame = request(
+                args.optInt("quality", 80).coerceIn(30, 100),
+                args.optDouble("scale", 1.0).toFloat().coerceIn(0.1f, 1f),
+                FAST_CAPTURE_TIMEOUT_MS,
+                budget
+            ) ?: return toolResult(id, text)
+            val candidate = McpProtocol.toolResultWithImage(
+                id, text, "image/jpeg", Base64.encodeToString(frame.jpeg, Base64.NO_WRAP)
+            )
+            if (candidate.toString().toByteArray(Charsets.UTF_8).size > MAX_MCP_REPLY_BYTES) {
+                Log.i(TAG, "read_screen image skipped: reply above the relay limit")
+                return toolResult(id, text)
+            }
+            Log.i(TAG, "read_screen with image ${frame.width}x${frame.height} " +
+                "fresh=${frame.fresh} ageMs=${System.currentTimeMillis() - frame.capturedAt}")
+            return candidate
+        }
+
+        /**
          * Adds a real MCP image to a structured screen result when the client
          * asks for it. If capture fails, the JSON says so; it never claims that
          * the AI received a screen image.
@@ -1055,7 +1091,7 @@ class McpServerService : Service() {
             val frame = request(
                 args.optInt("quality", 80).coerceIn(30, 100),
                 args.optDouble("scale", 1.0).toFloat().coerceIn(0.1f, 1f),
-                5000L,
+                FAST_CAPTURE_TIMEOUT_MS,
                 com.omnicontrol.capture.ScreenImage.rawBudgetForText(
                     payload.toString().length,
                     args.optInt("maxBytes", com.omnicontrol.capture.ScreenImage.RELAY_SAFE_RAW_BYTES)

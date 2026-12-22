@@ -109,6 +109,27 @@ class McpScreenshotResultTest {
     }
 
     @Test
+    fun `read_screen text plus image stays under the relay limit`() {
+        val bytes = jpeg()
+        // A long accessibility tree, like a chat list with many rows.
+        val text = (1..600).joinToString("\n") { "node $it text='message row' bounds=[0,$it][720,${it + 40}]" }
+        val budget = ScreenImage.rawBudgetForText(text.length)
+        assertTrue("the frame must fit the budget left by the text", bytes.size <= budget)
+        val reply = McpProtocol.toolResultWithImage(
+            9, text, "image/jpeg", Base64.getEncoder().encodeToString(bytes)
+        )
+        val content = reply.getJSONObject("result").getJSONArray("content")
+        // The text block is byte-identical, so old clients still parse it.
+        assertEquals(text, content.getJSONObject(0).getString("text"))
+        assertEquals("image", content.getJSONObject(1).getString("type"))
+        val replyBytes = reply.toString().toByteArray(Charsets.UTF_8).size
+        assertTrue(
+            "reply $replyBytes must stay under the relay limit",
+            replyBytes < ScreenImage.RELAY_MESSAGE_LIMIT_BYTES
+        )
+    }
+
+    @Test
     fun `a large frame is shrunk until it fits the relay`() {
         var size = ScreenImage.Size(1440, 3200)
         var quality = 95

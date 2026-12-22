@@ -431,6 +431,19 @@ class ScreenCaptureService : Service() {
         requestedQuality = quality.coerceIn(20, 100)
         requestedScale = scale.coerceIn(0.1f, 1f)
         requestedMaxBytes = maxBytes.coerceIn(ScreenImage.MIN_RAW_BYTES, ScreenImage.RELAY_SAFE_RAW_BYTES)
+        // Fast path: a static screen sends no new frame to MediaProjection, so
+        // waiting would burn seconds and return the same pixels. Reuse a young
+        // frame immediately instead.
+        ScreenCaptureState.latestFrame?.let { cached ->
+            val age = System.currentTimeMillis() - cached.capturedAt
+            val sameScale = kotlin.math.abs(cached.scale - requestedScale) < 0.01f
+            if (age in 0..FAST_REUSE_MS && sameScale) {
+                return cached.copy(
+                    captureMs = 0L,
+                    fresh = age <= FAST_FRESH_MS
+                )
+            }
+        }
         val startedAt = SystemClock.elapsedRealtime()
         val latch = CountDownLatch(1)
         var result: CapturedFrame? = null
@@ -447,7 +460,9 @@ class ScreenCaptureService : Service() {
                 if (stale !== waiter) stale(null)
             }
         }
-        val timeout = timeoutMs.coerceIn(500L, 8000L)
+        // A caller never waits longer than the short ceiling: on a static
+        // screen the last frame is still the current screen.
+        val timeout = timeoutMs.coerceIn(400L, FAST_WAIT_MS)
         if (!latch.await(timeout, TimeUnit.MILLISECONDS)) {
             synchronized(pendingWaiters) { pendingWaiters.remove(waiter) }
             // On a static screen MediaProjection sends no new frame. The last
@@ -532,6 +547,13 @@ class ScreenCaptureService : Service() {
         const val EXTRA_DATA = "data"
         const val EXTRA_FPS = "fps"
         const val EXTRA_QUALITY = "quality"
+
+        /** Reuse a frame younger than this instead of waiting for a new one. */
+        private const val FAST_REUSE_MS = 700L
+        /** A reused frame younger than this is reported as fresh. */
+        private const val FAST_FRESH_MS = 250L
+        /** Hard ceiling for one capture request. */
+        private const val FAST_WAIT_MS = 1_800L
 
         fun startIntent(context: Context, resultCode: Int, data: Intent): Intent =
             Intent(context, ScreenCaptureService::class.java)
