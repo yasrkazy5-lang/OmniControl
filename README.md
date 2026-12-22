@@ -1,71 +1,110 @@
 # OmniControl
 
-OmniControl is an Android-side agent that exposes a device-specific MCP endpoint to compatible AI clients.
+OmniControl is an Android-side agent that exposes a device-specific MCP endpoint to compatible AI clients. This branch is the isolated OAuth 2.1 staging implementation; the production relay has not been replaced.
 
-## Current implementation
+## Connection model (no manual tokens)
 
-- Native Android app using Kotlin and Jetpack Compose.
-- Dark black/green dashboard.
-- Stable per-installation 128-bit device ID.
-- EC signing key generated and retained in Android Keystore.
-- Random MCP bearer token encrypted with an Android Keystore AES-GCM key; it survives normal app and phone restarts.
-- Separate **Copy MCP** and **Copy MCP name** actions. Copy MCP copies a named client configuration containing the remote HTTPS endpoint and bearer authorization header.
-- Embedded stateless JSON-RPC MCP endpoint on `127.0.0.1:8765/mcp`, protected by bearer authentication.
-- Cloudflare Worker relay deployed at `https://omnicontrol-relay.yasrkazy5.workers.dev`. It uses one Durable Object per device ID, stores only a SHA-256 hash of that device's token, and forwards MCP requests over an outbound authenticated WebSocket from the phone.
-- Android relay service reconnects with backoff and forwards remote requests to the authenticated local MCP server.
-- MCP tools currently implemented:
-  - `omnicontrol_device_status` — read-only device and permission status.
-  - `omnicontrol_list_apps` — lists installed launchable apps and package names.
-  - `omnicontrol_read_screen` — reads visible accessibility text, clickable labels, and screen bounds for AI navigation.
-  - `omnicontrol_set_task_status` — updates the floating status bubble.
-  - `omnicontrol_move_pointer` — moves a visible green pointer; its pressed state is visual only.
-  - `omnicontrol_list_apps` — lists installed launchable apps and package names.
-  - `omnicontrol_launch_app` — launches an installed app by Android package name.
-  - `omnicontrol_tap` — performs a screen tap through Accessibility.
-  - `omnicontrol_type_text` — enters text in the focused non-password field.
-  - `omnicontrol_go_back` — performs Android Back.
-- Sensitive tap targets are checked for common send/delete/publish/payment labels. Sensitive actions can also be marked by the AI and require a confirmation card on the phone. Approval expires after 20 seconds.
-- User-enabled Accessibility Service with gesture dispatch and focused-field text entry. Password fields are explicitly rejected.
-- Actual Android permission-state checks for Accessibility and display-over-other-apps.
-- Draggable green floating AI bubble with task-status panel, visual pointer, and client-name initials read from the MCP initialize handshake.
-- Emergency Stop blocks all MCP tools except read-only device status.
-- Foreground notifications for local MCP, remote relay, and floating-overlay services.
+1. The Android app generates and persists a unique device identity (`OC-…`) and a separate 256-bit device credential. The credential is encrypted with a non-exportable Android Keystore AES key.
+2. On launch (and after reboot or app update) the foreground relay service registers the device with its own Cloudflare Durable Object and keeps an authenticated outbound WebSocket open.
+3. The owner adds the device's MCP URL to ChatGPT (or another MCP client). The client runs OAuth 2.1 Authorization Code + PKCE S256.
+4. The relay pushes the pending authorization request to the device over the authenticated WebSocket (and replays pending requests on every reconnect). A browser page opens and waits; it cannot approve anything.
+5. The Android app shows a high-priority notification and an in-app card with the client name and a short verification code. The owner taps **Approve** or **Deny** inside OmniControl.
+6. The device submits the decision with its device credential. The relay issues a short-lived authorization code, the waiting browser page is sent to the client's redirect URI, and the client exchanges the code (with PKCE verification) for a short-lived access token and a rotating refresh token.
+7. Authorized MCP requests are relayed to the local loopback MCP server at `127.0.0.1:8765/mcp`.
 
-## Remote connection
+There is no pairing code to type. OAuth approval stays the default. An optional **Bearer Token** is also available for clients that send an `Authorization` header; see `docs/BEARER_TOKEN.md`. Existing OAuth connections are unchanged.
 
-The public MCP endpoint format is:
+## Endpoints
+
+Public Worker routes (all per-device):
+
+- `GET /health`
+- `GET /.well-known/oauth-protected-resource/mcp/<DEVICE_ID>`
+- `GET /.well-known/oauth-authorization-server/oauth/<DEVICE_ID>`
+- `POST /oauth/<DEVICE_ID>/register` — Dynamic Client Registration (public PKCE clients); ChatGPT CIMD is also supported
+- `POST|GET /device/<DEVICE_ID>/bearer-token` — issue or read the optional device bearer token (device-credential authenticated)
+- `POST /device/<DEVICE_ID>/bearer-token/revoke` — revoke the bearer token
+- `GET /oauth/<DEVICE_ID>/authorize`
+- `GET /oauth/<DEVICE_ID>/consent?request_id=…` — waiting page only
+- `GET /oauth/<DEVICE_ID>/consent/status?request_id=…` — polling endpoint for the waiting page
+- `POST /oauth/<DEVICE_ID>/token` — code exchange and rotating refresh
+- `POST /mcp/<DEVICE_ID>` — MCP resource endpoint (Bearer access token required)
+
+Device routes (Bearer device credential required):
+
+- `POST /device/<DEVICE_ID>/register` — bind/confirm the device credential
+- `GET /device/<DEVICE_ID>/connect` — authenticated WebSocket upgrade
+- `GET /device/<DEVICE_ID>/pending` — pending authorization requests
+- `POST /device/<DEVICE_ID>/approve` — `{ "request_id": "…", "decision": "approve" | "deny" }`
+- `GET /device/<DEVICE_ID>/clients` — active clients (names, scopes, token counts)
+- `POST /device/<DEVICE_ID>/revoke` — `{ "client_id": "…" }` or `{}` to revoke all
+- `GET /device/<DEVICE_ID>/status` — relay and registration diagnostics
+
+## Staging connection
+
+The staging MCP endpoint format is:
+
+```
+https://omnicontrol-relay-staging.yasrkazy5.workers.dev/mcp/<DEVICE_ID>
+```
+
+The staging Android build points to the staging Worker. The production endpoint remains separate:
 
 ```
 https://omnicontrol-relay.yasrkazy5.workers.dev/mcp/<DEVICE_ID>
 ```
 
-The copied config includes a bearer token. Treat it as a password. It is stored encrypted on the phone, but copying the config places the secret on the Android clipboard. Revoke/rotate support is still planned.
+The staging Worker is deployed with its own Durable Object namespace. Production Worker code and traffic have not been changed by this branch.
 
-The Cloudflare relay is live, but a real end-to-end device connection has not yet been verified because the Android app has not been built and installed on a physical phone. A successful Worker upload does not prove the mobile WebSocket or MCP handshake works.
+## Security model
 
-## Android control limitations
+- Each installation has a unique device ID and a different cryptographically random device credential, stored encrypted under Android Keystore (AES-GCM).
+- One Durable Object per device ID. A modified device ID routes to a different object, where the credential is rejected; OAuth access tokens are bound to the exact `resource` audience (`<origin>/mcp/<DEVICE_ID>`).
+- OAuth 2.1 Authorization Code + PKCE S256. Codes live 60 seconds and are single-use; failed PKCE attempts do not consume the code.
+- Authorization requests live 5 minutes, are single-use, and are capped per device. Only the device owner (who holds the device credential) can approve or deny them.
+- Access tokens live 1 hour; refresh tokens rotate on every use and live 30 days. Only SHA-256 hashes are stored. Revocation deletes access and refresh tokens (for one client or all) and closes pending requests for that client.
+- TLS is used for all relay traffic. Credentials, tokens, PKCE material, client IDs and state are never logged.
+- The browser waiting page never approves a request and contains no form or token field.
 
-The current tools provide app launch, visible accessibility-tree reading, screen tap, text entry, Back, progress updates, and pointer movement. They do not yet provide screenshot-based visual understanding, app-specific file workflows, or reliable multi-step task planning. Some Android apps block accessibility actions, and Android may restrict launching activities from the background.
+## Android app
 
-Sensitive-action detection combines AI-supplied risk marking with a heuristic scan of visible clickable labels. This is a safety layer, not a guarantee that every sensitive action will be recognized. The AI should ask before sending messages, deleting data, purchasing, or publishing, and the phone-side approval card must also be accepted when triggered.
+- Native Kotlin + Jetpack Compose dashboard in dark black/green.
+- Dashboard shows: relay status, device identity, MCP URL, pending requests with Approve/Deny, connected clients with disconnect controls, connection history, diagnostics and clear error messages.
+- Foreground relay service reconnects with exponential backoff and keeps the device credential; `BootReceiver` restarts it after reboot or app update.
+- Approval notifications (`IMPORTANCE_HIGH`) include Approve/Deny actions; Android 13+ asks for notification permission on first launch.
+- Existing MCP tools and device-control features are unchanged (device status, list/launch apps, read screen, tap, type text, go back, floating bubble, sensitive-action approval, emergency stop).
 
-Android does not permit unrestricted control of every app. Capabilities depend on Android version, granted permissions, target-app behavior, and system restrictions.
+## OC Live engine (0.8.2)
 
-## Build
+- **Dedicated visual tool.** `omnicontrol_get_screenshot` returns the current screen as a real MCP `image` content block (`type: image`, `mimeType: image/jpeg`, base64 `data`) plus text metadata. `omnicontrol_screenshot` is kept as a compatible alias.
+- **Image from the old tool too.** `omnicontrol_read_screen` keeps its exact text answer and adds the real screen image after it, so a client that cached an older tool list still gets a picture. Send `includeImage=false` for text only.
+- **Fast capture.** A static screen sends no new frame to MediaProjection, so the phone now reuses a frame younger than 700 ms and never waits more than 1.8 s. Gesture confirmation waits 600 ms instead of 900 ms.
+- **Size guard.** The phone measures the full reply before sending. If it is above the relay limit, it captures again with a smaller raw budget. If no frame fits, it returns an error and no image.
+- **Real image content.** `omnicontrol_screenshot` returns an MCP `image` content block (`mimeType: image/jpeg`, base64 `data`), not base64 in a text field. `omnicontrol_screen_snapshot` and `omnicontrol_understand_screen` accept `includeImage=true` to return the accessibility tree and the screen image in one result.
+- **Relay-safe frames.** Every frame is resized and re-encoded until raw JPEG plus base64 and JSON stay under the 1 MiB WebSocket message limit. Default raw budget is 700 KB (`maxBytes` 90000..700000).
+- **True coordinates.** The reply reports the real encoded `imageWidth`/`imageHeight`, the `displayWidth`/`displayHeight`, and the `scaleX`/`scaleY` needed to map accessibility pixels to image pixels. Tap coordinates stay normalized 0..1.
+- **Rotation safe.** A display change recreates the virtual display, so frames and coordinates follow the new orientation.
+- **One-call completion.** `omnicontrol_task_wait` blocks on the phone until the task ends (or 20 s) and returns the final status, replacing repeated polling.
+- **Idempotent commands.** `omnicontrol_task_start` accepts `commandId`; a retried request with the same id returns the existing task and never starts a second run.
+- **Action batching.** Up to five consecutive plain gestures run in one batch window; verification, waits, typing and sensitive steps always break the batch. State is still saved after every step for resume.
+- **Measured timings.** Step, screenshot capture and encode durations feed `omnicontrol_performance_report`; no numbers are invented.
 
-Open the repository in Android Studio with JDK 17 and Android SDK 35. A GitHub Actions workflow is included to build the debug APK using Gradle 8.9:
+If an MCP client does not render `image` content blocks, it still receives the structured accessibility tree and must not be told that the AI saw the image.
+
+## Tests
+
+- `node --test cloudflare/oauth.test.mjs cloudflare/bearer.test.mjs` — 34 unit tests (the 23 OAuth tests above plus bearer issue/status/use/reject/revoke/re-issue, cross-device isolation, credential separation and no-secret-logging).
+- `BASE_URL=http://127.0.0.1:8787 node cloudflare/e2e.mjs` — 18 live end-to-end steps against a running Worker (real HTTP + WebSocket) simulating the device, the MCP client and the waiting browser. Step 18 sends an 826 KB image content block through the relay and checks it arrives unchanged.
+- CI runs both, then validates the Worker bundle and builds the debug APK.
+
+## Build locally
+
+- JDK 17, Android SDK 35, Gradle 8.9.
 
 ```bash
 gradle --no-daemon :app:assembleDebug
 ```
 
-The workflow uploads `app-debug.apk` as an artifact when a run succeeds. The latest verified run is recorded in GitHub Actions; the app still needs a physical-device test. Final CI debug APK build passed for the latest Android source at commit `bf044d5`, and the APK artifact was generated. No physical-phone test has been completed yet.
+## Rollout gate
 
-## Remaining phases
-
-1. Verify the Android build on CI and a physical device.
-2. Verify remote relay connection and MCP initialize/tools-list handshake from an external client.
-3. Add screen capture and AI-readable screen state with user-controlled capture consent.
-4. Add reliable multi-step execution, retries, task queue, audit log, and emergency stop testing.
-5. Add app-specific workflows such as archive management and social messaging.
-6. Test process survival, reboot persistence, and Android OEM battery restrictions.
+Do not merge this branch or point the Android app at production until the staging phone connection, real ChatGPT OAuth flow, invalid/expired/revoked token cases, MCP handshake, and tool listing have all been verified on a physical phone.

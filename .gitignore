@@ -4,3 +4,10 @@ local.properties
 **/build/
 *.iml
 .DS_Store
+.wrangler/
+*.log
+
+.kotlin/
+keystore.properties
+releases/
+keystore/

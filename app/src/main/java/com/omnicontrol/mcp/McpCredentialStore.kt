@@ -1,16 +1,24 @@
 package com.omnicontrol.mcp
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import java.security.KeyStore
+import java.security.SecureRandom
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-/** Persists an MCP bearer secret encrypted with a non-exportable Android Keystore AES key. */
+/**
+ * Persists the per-installation device credential used to authenticate the
+ * device to its own Cloudflare Durable Object. The credential is 256 bits of
+ * SecureRandom output and is encrypted at rest with a non-exportable Android
+ * Keystore AES key. It is never written to logs or shown in the UI.
+ */
+@SuppressLint("ApplySharedPref") // written synchronously before the token is used
 class McpCredentialStore(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("mcp_credentials", Context.MODE_PRIVATE)
 
@@ -20,33 +28,10 @@ class McpCredentialStore(context: Context) {
         if (encrypted != null) {
             runCatching { decrypt(encrypted) }.getOrNull()?.let { return it }
         }
-        val token = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }
+        val token = ByteArray(32).also { SecureRandom().nextBytes(it) }
             .joinToString("") { "%02x".format(it) }
-        prefs.edit().putString(ENCRYPTED_TOKEN, encrypt(token)).apply()
+        prefs.edit().putString(ENCRYPTED_TOKEN, encrypt(token)).commit()
         return token
-    }
-
-    @Synchronized
-    fun getOrCreatePublicLinkKey(): String {
-        val encrypted = prefs.getString(ENCRYPTED_PUBLIC_LINK_KEY, null)
-        if (encrypted != null) {
-            runCatching { decrypt(encrypted) }.getOrNull()?.let { return it }
-        }
-        val key = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }
-            .joinToString("") { "%02x".format(it) }
-        prefs.edit().putString(ENCRYPTED_PUBLIC_LINK_KEY, encrypt(key)).commit()
-        return key
-    }
-
-    /** Replaces the per-device public URL secret. The relay must reconnect to activate it. */
-    @Synchronized
-    fun rotatePublicLinkKey(): String {
-        val key = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }
-            .joinToString("") { "%02x".format(it) }
-        check(prefs.edit().putString(ENCRYPTED_PUBLIC_LINK_KEY, encrypt(key)).commit()) {
-            "Could not persist the new MCP link key"
-        }
-        return key
     }
 
     private fun encrypt(value: String): String {
@@ -85,6 +70,5 @@ class McpCredentialStore(context: Context) {
     companion object {
         private const val KEY_ALIAS = "omnicontrol_mcp_aes_v1"
         private const val ENCRYPTED_TOKEN = "encrypted_bearer_token"
-        private const val ENCRYPTED_PUBLIC_LINK_KEY = "encrypted_public_link_key"
     }
 }
