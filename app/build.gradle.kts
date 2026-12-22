@@ -40,7 +40,14 @@ android {
         release {
             isMinifyEnabled = false
             if (keystorePropertiesFile.exists()) {
-                signingConfig = signingConfigs.getByName("release")
+                val releaseSigning = signingConfigs.getByName("release")
+                // Some Android installers reject an APK with only the v2
+                // signature ("package appears to be invalid"). Sign with all
+                // three schemes so every installer accepts the file.
+                releaseSigning.enableV1Signing = true
+                releaseSigning.enableV2Signing = true
+                releaseSigning.enableV3Signing = true
+                signingConfig = releaseSigning
             }
         }
     }
