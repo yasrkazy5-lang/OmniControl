@@ -259,56 +259,64 @@ class TaskEngine(
             return finish(run, TaskStatus.COMPLETED, "task completed", onUpdate)
         }
 
-        definition.steps.drop(start).forEachIndexed { offset, step ->
-            val index = start + offset
-            if (cancelled()) return finish(run, TaskStatus.CANCELLED, "cancelled before step ${step.id}", onUpdate)
-            run.currentIndex = index
-            run.lastFailure = FailureKind.NONE
-            run.lastMessage = "running ${step.id}"
-            store.save(run)
-            onUpdate(run)
+        // Consecutive plain gestures run in one batch window: state is still
+        // saved after each step for resume, but the overlay/broadcast update is
+        // sent once per batch instead of once per tap.
+        val pending = definition.steps.drop(start)
+        val batches = ActionBatcher.batches(pending)
+        var index = start
+        for (batch in batches) {
+            batch.forEachIndexed { offset, step ->
+                if (cancelled()) return finish(run, TaskStatus.CANCELLED, "cancelled before step ${step.id}", onUpdate)
+                run.currentIndex = index
+                run.lastFailure = FailureKind.NONE
+                run.lastMessage = "running ${step.id}"
+                store.save(run)
+                if (offset == 0) onUpdate(run)
 
-            var attempt = 0
-            var outcome = StepOutcome.failure(FailureKind.UNKNOWN, "step did not run")
-            var verified = false
-            while (attempt <= step.retries) {
-                if (cancelled()) return finish(run, TaskStatus.CANCELLED, "cancelled during step ${step.id}", onUpdate)
-                run.attempts += 1
-                outcome = runCatching { executor.execute(step) }.getOrElse { error ->
-                    StepOutcome.failure(
-                        FailureKind.UNKNOWN,
-                        "step ${step.id} threw: ${error.message ?: error.javaClass.simpleName}"
-                    )
+                var attempt = 0
+                var outcome = StepOutcome.failure(FailureKind.UNKNOWN, "step did not run")
+                var verified = false
+                while (attempt <= step.retries) {
+                    if (cancelled()) return finish(run, TaskStatus.CANCELLED, "cancelled during step ${step.id}", onUpdate)
+                    run.attempts += 1
+                    outcome = runCatching { executor.execute(step) }.getOrElse { error ->
+                        StepOutcome.failure(
+                            FailureKind.UNKNOWN,
+                            "step ${step.id} threw: ${error.message ?: error.javaClass.simpleName}"
+                        )
+                    }
+                    if (outcome.ok) {
+                        verified = true
+                        break
+                    }
+                    if (outcome.failure == FailureKind.CANCELLED) {
+                        return finish(run, TaskStatus.CANCELLED, "cancelled during step ${step.id}", onUpdate)
+                    }
+                    attempt += 1
+                    run.lastFailure = outcome.failure
+                    run.lastMessage = outcome.message.ifBlank { FailureText.describe(outcome.failure) }
+                    if (attempt > step.retries) break
+                    val plan = RecoveryPlanner.plan(outcome.failure, attempt, step.retries)
+                    if (plan.giveUp) break
+                    if (plan.delayMs > 0) sleeper(plan.delayMs)
                 }
-                if (outcome.ok) {
-                    verified = true
-                    break
+
+                run.updatedAt = clock()
+                if (!verified) {
+                    run.lastFailure = outcome.failure
+                    run.lastMessage = "step ${step.id} failed: " +
+                        (outcome.message.ifBlank { FailureText.describe(outcome.failure) })
+                    return finish(run, TaskStatus.FAILED, run.lastMessage, onUpdate)
                 }
-                if (outcome.failure == FailureKind.CANCELLED) {
-                    return finish(run, TaskStatus.CANCELLED, "cancelled during step ${step.id}", onUpdate)
-                }
-                attempt += 1
-                run.lastFailure = outcome.failure
-                run.lastMessage = outcome.message.ifBlank { FailureText.describe(outcome.failure) }
-                if (attempt > step.retries) break
-                val plan = RecoveryPlanner.plan(outcome.failure, attempt, step.retries)
-                if (plan.giveUp) break
-                if (plan.delayMs > 0) sleeper(plan.delayMs)
+
+                run.completedSteps = index + 1
+                run.lastMessage = outcome.message.ifBlank { "step ${step.id} ok" }
+                run.lastFailure = FailureKind.NONE
+                store.save(run)
+                if (offset == batch.lastIndex) onUpdate(run)
+                index += 1
             }
-
-            run.updatedAt = clock()
-            if (!verified) {
-                run.lastFailure = outcome.failure
-                run.lastMessage = "step ${step.id} failed: " +
-                    (outcome.message.ifBlank { FailureText.describe(outcome.failure) })
-                return finish(run, TaskStatus.FAILED, run.lastMessage, onUpdate)
-            }
-
-            run.completedSteps = index + 1
-            run.lastMessage = outcome.message.ifBlank { "step ${step.id} ok" }
-            run.lastFailure = FailureKind.NONE
-            store.save(run)
-            onUpdate(run)
         }
 
         return finish(run, TaskStatus.COMPLETED, "task completed", onUpdate)

@@ -28,6 +28,26 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /**
+ * One encoded frame with the real pixel size of the JPEG and its timings.
+ * The size comes from the encoder, not from display metrics, so the AI never
+ * gets coordinates for an image that does not exist.
+ */
+data class CapturedFrame(
+    val jpeg: ByteArray,
+    val width: Int,
+    val height: Int,
+    val quality: Int,
+    val scale: Float,
+    val encodeMs: Long = 0L,
+    val captureMs: Long = 0L,
+    val fresh: Boolean = true,
+    val capturedAt: Long = System.currentTimeMillis()
+) {
+    val base64Bytes: Int get() = ScreenImage.base64Size(jpeg.size)
+    val fitsRelay: Boolean get() = ScreenImage.fitsRelay(jpeg.size)
+}
+
+/**
  * Real MediaProjection capture, started only after the device owner taps
  * "Start now" in Android's screen-capture dialog.
  *
@@ -51,14 +71,16 @@ class ScreenCaptureService : Service() {
     private var reader: ImageReader? = null
     private var thread: HandlerThread? = null
     private var worker: Handler? = null
+    private var displayManager: DisplayManager? = null
     private var lastEncodeAt = 0L
 
     @Volatile private var frameWidth = 0
     @Volatile private var frameHeight = 0
     @Volatile private var requestedQuality = 80
     @Volatile private var requestedScale = 1f
+    @Volatile private var requestedMaxBytes = ScreenImage.RELAY_SAFE_RAW_BYTES
     @Volatile private var released = false
-    private val pendingWaiters = mutableListOf<(ByteArray?) -> Unit>()
+    private val pendingWaiters = mutableListOf<(CapturedFrame?) -> Unit>()
 
     private val projectionCallback = object : MediaProjection.Callback() {
         override fun onStop() {
@@ -188,6 +210,8 @@ class ScreenCaptureService : Service() {
                 null,
                 worker
             )
+            displayManager = getSystemService(DisplayManager::class.java)
+            displayManager?.registerDisplayListener(displayListener, worker)
         } catch (error: Exception) {
             fail("Cannot start the virtual display: ${error.message ?: error.javaClass.simpleName}")
             return
@@ -196,11 +220,64 @@ class ScreenCaptureService : Service() {
         ScreenCaptureState.lastError = ""
         ScreenCaptureState.width = frameWidth
         ScreenCaptureState.height = frameHeight
-        ScreenCaptureState.captureRequest = { quality, scale, timeoutMs ->
-            requestFrame(quality, scale, timeoutMs)
+        ScreenCaptureState.captureRequest = { quality, scale, timeoutMs, maxBytes ->
+            requestFrame(quality, scale, timeoutMs, maxBytes)
         }
         ScreenCaptureState.stopRequest = { stopSelf() }
         Log.i(TAG, "Capture started at ${frameWidth}x$frameHeight")
+    }
+
+    /**
+     * Rotation and fold changes move the real display size. The virtual display
+     * must be recreated, otherwise frames stay old-sized and every coordinate
+     * the AI sees is wrong.
+     */
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) = Unit
+        override fun onDisplayRemoved(displayId: Int) = Unit
+        override fun onDisplayChanged(displayId: Int) {
+            if (displayId != android.view.Display.DEFAULT_DISPLAY) return
+            worker?.post { resizeProjection() }
+        }
+    }
+
+    private fun resizeProjection() {
+        val active = projection ?: return
+        if (released || !ScreenCaptureState.running) return
+        val metrics = screenMetrics()
+        if (metrics.widthPixels <= 0 || metrics.heightPixels <= 0) return
+        if (metrics.widthPixels == frameWidth && metrics.heightPixels == frameHeight) return
+        runCatching {
+            displayManager?.unregisterDisplayListener(displayListener)
+            runCatching { display?.release() }
+            runCatching { reader?.close() }
+            val imageReader = ImageReader.newInstance(
+                metrics.widthPixels, metrics.heightPixels, PixelFormat.RGBA_8888, 2
+            )
+            imageReader.setOnImageAvailableListener({ source -> onImageAvailable(source) }, worker)
+            reader = imageReader
+            display = active.createVirtualDisplay(
+                "omnicontrol-screen",
+                metrics.widthPixels,
+                metrics.heightPixels,
+                metrics.densityDpi,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                imageReader.surface,
+                null,
+                worker
+            )
+            displayManager?.registerDisplayListener(displayListener, worker)
+            frameWidth = metrics.widthPixels
+            frameHeight = metrics.heightPixels
+            ScreenCaptureState.width = frameWidth
+            ScreenCaptureState.height = frameHeight
+            ScreenCaptureState.latestFrame = null
+            ScreenCaptureState.latest = null
+            Log.i(TAG, "Capture resized to ${frameWidth}x$frameHeight")
+        }.onFailure {
+            Log.w(TAG, "resize failed: ${it.message}")
+            ScreenCaptureState.lastError = "Screen rotated and capture could not resize: ${it.message}"
+        }
     }
 
     private fun fail(message: String) {
@@ -228,9 +305,9 @@ class ScreenCaptureService : Service() {
             val streaming = ScreenCaptureState.streamFps > 0.0
             val due = streaming && SystemClock.elapsedRealtime() - lastEncodeAt >= streamIntervalMs()
             if (waiting == 0 && !due) return
-            val jpeg = encode(image) ?: return
+            val frame = encode(image, requestedQuality, requestedScale, requestedMaxBytes) ?: return
             lastEncodeAt = SystemClock.elapsedRealtime()
-            deliver(jpeg)
+            deliver(frame)
         } catch (error: Exception) {
             Log.w(TAG, "Frame encode failed: ${error.message}")
         } finally {
@@ -243,7 +320,18 @@ class ScreenCaptureService : Service() {
         return (1000.0 / fps).toLong()
     }
 
-    private fun encode(image: android.media.Image): ByteArray? = runCatching {
+    /**
+     * Encodes one frame and shrinks it until it fits the relay message budget.
+     * A 1080p screenshot at quality 85 can exceed Cloudflare's 1 MiB WebSocket
+     * message limit once base64 is added, so the size is enforced here.
+     */
+    private fun encode(
+        image: android.media.Image,
+        quality: Int,
+        scale: Float,
+        maxBytes: Int
+    ): CapturedFrame? = runCatching {
+        val startedAt = SystemClock.elapsedRealtime()
         val plane = image.planes[0]
         val pixelStride = plane.pixelStride
         val rowStride = plane.rowStride
@@ -253,36 +341,75 @@ class ScreenCaptureService : Service() {
         val bitmap = Bitmap.createBitmap(paddedWidth, height, Bitmap.Config.ARGB_8888)
         bitmap.copyPixelsFromBuffer(plane.buffer)
         val cropped = if (paddedWidth != width) Bitmap.createBitmap(bitmap, 0, 0, width, height) else bitmap
-        val scale = requestedScale.coerceIn(0.1f, 1f)
-        val scaled = if (scale < 0.99f) {
+        val initialScale = scale.coerceIn(0.1f, 1f)
+        var scaled = if (initialScale < 0.99f) {
             Bitmap.createScaledBitmap(
                 cropped,
-                (cropped.width * scale).toInt().coerceAtLeast(1),
-                (cropped.height * scale).toInt().coerceAtLeast(1),
+                (cropped.width * initialScale).toInt().coerceAtLeast(1),
+                (cropped.height * initialScale).toInt().coerceAtLeast(1),
                 true
             )
         } else cropped
-        val out = ByteArrayOutputStream()
-        scaled.compress(Bitmap.CompressFormat.JPEG, requestedQuality.coerceIn(20, 100), out)
+        var encodeQuality = quality.coerceIn(20, 100)
+        val budget = maxBytes.coerceIn(ScreenImage.MIN_RAW_BYTES, ScreenImage.RELAY_SAFE_RAW_BYTES)
+        var bytes = ByteArray(0)
+        var attempts = 0
+        while (true) {
+            val out = ByteArrayOutputStream()
+            scaled.compress(Bitmap.CompressFormat.JPEG, encodeQuality, out)
+            bytes = out.toByteArray()
+            if (bytes.size <= budget || attempts >= 4) break
+            val next = ScreenImage.nextAttempt(
+                ScreenImage.Size(scaled.width, scaled.height), bytes.size, budget, encodeQuality
+            )
+            if (next == null) {
+                encodeQuality = (encodeQuality - 8).coerceAtLeast(40)
+                attempts++
+                continue
+            }
+            val smaller = Bitmap.createScaledBitmap(scaled, next.first.width, next.first.height, true)
+            if (scaled !== cropped && scaled !== bitmap) scaled.recycle()
+            scaled = smaller
+            encodeQuality = next.second
+            attempts++
+        }
+        val frameWidth = scaled.width
+        val frameHeight = scaled.height
         if (scaled !== bitmap) scaled.recycle()
         if (cropped !== bitmap && cropped !== scaled) cropped.recycle()
         bitmap.recycle()
-        val bytes = out.toByteArray()
-        if (bytes.isEmpty()) null else bytes
+        if (bytes.isEmpty() || !ScreenImage.fitsRelay(bytes.size)) {
+            Log.w(TAG, "encoded frame is too large for the relay: ${bytes.size} bytes")
+            return null
+        }
+        CapturedFrame(
+            jpeg = bytes,
+            width = frameWidth,
+            height = frameHeight,
+            quality = encodeQuality,
+            scale = initialScale,
+            encodeMs = SystemClock.elapsedRealtime() - startedAt
+        )
     }.onFailure { Log.w(TAG, "encode: ${it.message}") }.getOrNull()
 
-    private fun deliver(jpeg: ByteArray) {
+    private fun deliver(frame: CapturedFrame) {
         val waiters = synchronized(pendingWaiters) {
             val copy = pendingWaiters.toList()
             pendingWaiters.clear()
             copy
         }
-        waiters.forEach { waiter -> runCatching { waiter(jpeg) } }
+        waiters.forEach { waiter -> runCatching { waiter(frame) } }
         ScreenCaptureState.lastError = ""
-        val hash = ScreenshotStore.sha256(jpeg)
-        ScreenCaptureState.latest = jpeg
+        val hash = ScreenshotStore.sha256(frame.jpeg)
+        ScreenCaptureState.latest = frame.jpeg
+        ScreenCaptureState.latestFrame = frame
         ScreenCaptureState.latestAt = System.currentTimeMillis()
         ScreenCaptureState.lastFrameHash = hash
+        ScreenCaptureState.lastCaptureMs = frame.encodeMs
+        ScreenCaptureState.lastBytes = frame.jpeg.size
+        ScreenCaptureState.lastWidth = frame.width
+        ScreenCaptureState.lastHeight = frame.height
+        ScreenCaptureState.lastQuality = frame.quality
         if (ScreenCaptureState.streamFps > 0.0) {
             if (hash != ScreenCaptureState.streamedHash) {
                 ScreenCaptureState.streamedHash = hash
@@ -293,15 +420,22 @@ class ScreenCaptureService : Service() {
         }
     }
 
-    private fun requestFrame(quality: Int, scale: Float, timeoutMs: Long): ByteArray? {
-        val handler = worker ?: return null
+    private fun requestFrame(
+        quality: Int,
+        scale: Float,
+        timeoutMs: Long,
+        maxBytes: Int
+    ): CapturedFrame? {
+        worker ?: return null
         if (!ScreenCaptureState.running) return null
         requestedQuality = quality.coerceIn(20, 100)
         requestedScale = scale.coerceIn(0.1f, 1f)
+        requestedMaxBytes = maxBytes.coerceIn(ScreenImage.MIN_RAW_BYTES, ScreenImage.RELAY_SAFE_RAW_BYTES)
+        val startedAt = SystemClock.elapsedRealtime()
         val latch = CountDownLatch(1)
-        var result: ByteArray? = null
-        val waiter: (ByteArray?) -> Unit = { bytes ->
-            result = bytes
+        var result: CapturedFrame? = null
+        val waiter: (CapturedFrame?) -> Unit = { frame ->
+            result = frame?.copy(captureMs = SystemClock.elapsedRealtime() - startedAt)
             latch.countDown()
         }
         synchronized(pendingWaiters) {
@@ -317,8 +451,11 @@ class ScreenCaptureService : Service() {
         if (!latch.await(timeout, TimeUnit.MILLISECONDS)) {
             synchronized(pendingWaiters) { pendingWaiters.remove(waiter) }
             // On a static screen MediaProjection sends no new frame. The last
-            // frame is still the current screen, so use it instead of failing.
-            if (ScreenCaptureState.running) return ScreenCaptureState.latest
+            // frame is still the current screen, so mark it as not fresh and
+            // let the client see its age instead of failing silently.
+            if (ScreenCaptureState.running) {
+                return ScreenCaptureState.latestFrame?.copy(fresh = false)
+            }
             return null
         }
         return result
@@ -353,6 +490,8 @@ class ScreenCaptureService : Service() {
         if (released) return
         released = true
         runCatching { worker?.removeCallbacksAndMessages(null) }
+        runCatching { displayManager?.unregisterDisplayListener(displayListener) }
+        displayManager = null
         runCatching { display?.release() }
         runCatching { reader?.close() }
         runCatching { projection?.unregisterCallback(projectionCallback) }
@@ -426,14 +565,15 @@ class ScreenCaptureService : Service() {
             val request = ScreenCaptureState.captureRequest
                 ?: return JSONObject().put("ok", false)
                     .put("error", "Screen capture is not running. Ask the phone owner to grant screen capture in OmniControl.")
-            val jpeg = request(quality, scale, timeoutMs)
+            val frame = request(quality, scale, timeoutMs, ScreenImage.RELAY_SAFE_RAW_BYTES)
                 ?: return JSONObject().put("ok", false)
                     .put("error", "No frame arrived from MediaProjection in time")
+            val jpeg = frame.jpeg
             val meta = context?.let {
                 ScreenshotStoreHolder.store(it).save(
                     jpeg,
-                    ScreenCaptureState.width,
-                    ScreenCaptureState.height,
+                    frame.width,
+                    frame.height,
                     taskId = ScreenCaptureState.taskId,
                     stepId = ScreenCaptureState.stepId
                 )
@@ -443,16 +583,30 @@ class ScreenCaptureService : Service() {
                 .put("mimeType", "image/jpeg")
                 .put("bytes", jpeg.size)
                 .put("sha256", ScreenshotStore.sha256(jpeg))
-                .put("width", ScreenCaptureState.width)
-                .put("height", ScreenCaptureState.height)
-                .put("capturedAt", System.currentTimeMillis())
+                .put("width", frame.width)
+                .put("height", frame.height)
+                .put("capturedAt", frame.capturedAt)
+                .put("captureMs", frame.captureMs)
+                .put("encodeMs", frame.encodeMs)
+                .put("fresh", frame.fresh)
                 .put("streamSeq", ScreenCaptureState.seq)
                 .put("savedFile", meta?.optString("file") ?: "")
         }
 
         fun decodeScreenshot(context: Context, quality: Int, scale: Float): ByteArray? {
+            return captureFrame(context, quality, scale)?.jpeg
+        }
+
+        /** One frame with real dimensions and timings, or null with a reason in state. */
+        fun captureFrame(
+            context: Context? = null,
+            quality: Int = 80,
+            scale: Float = 1f,
+            maxBytes: Int = ScreenImage.RELAY_SAFE_RAW_BYTES,
+            timeoutMs: Long = 4000L
+        ): CapturedFrame? {
             val request = ScreenCaptureState.captureRequest ?: return null
-            return request(quality, scale, 4000L)
+            return request(quality, scale, timeoutMs, maxBytes)
         }
     }
 }
@@ -467,8 +621,14 @@ object ScreenCaptureState {
     @Volatile var height: Int = 0
     @Volatile var seq: Int = 0
     @Volatile var latest: ByteArray? = null
+    @Volatile var latestFrame: CapturedFrame? = null
     @Volatile var latestAt: Long = 0L
     @Volatile var lastFrameHash: String = ""
+    @Volatile var lastCaptureMs: Long = 0L
+    @Volatile var lastBytes: Int = 0
+    @Volatile var lastWidth: Int = 0
+    @Volatile var lastHeight: Int = 0
+    @Volatile var lastQuality: Int = 0
     @Volatile var streamedHash: String = ""
     @Volatile var streamFps: Double = 0.0
     @Volatile var streamQuality: Int = 80
@@ -476,7 +636,7 @@ object ScreenCaptureState {
     @Volatile var taskId: String = ""
     @Volatile var stepId: String = ""
 
-    @Volatile var captureRequest: ((Int, Float, Long) -> ByteArray?)? = null
+    @Volatile var captureRequest: ((Int, Float, Long, Int) -> CapturedFrame?)? = null
     @Volatile var stopRequest: (() -> Unit)? = null
 
     fun statusJson(): JSONObject = JSONObject()
@@ -486,6 +646,11 @@ object ScreenCaptureState {
         .put("frameSeq", seq)
         .put("hasFrame", latest != null)
         .put("latestFrameAt", latestAt)
+        .put("lastCaptureMs", lastCaptureMs)
+        .put("lastBytes", lastBytes)
+        .put("lastImageWidth", lastWidth)
+        .put("lastImageHeight", lastHeight)
+        .put("lastQuality", lastQuality)
         .put("streaming", streamFps > 0.0)
         .put("streamFps", streamFps)
         .put("streamQuality", streamQuality)

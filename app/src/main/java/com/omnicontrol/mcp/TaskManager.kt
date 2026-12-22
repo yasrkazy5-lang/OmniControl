@@ -86,6 +86,11 @@ class TaskManager(private val context: Context) {
     }
     private val cancels = ConcurrentHashMap<String, AtomicBoolean>()
     private val active = ConcurrentHashMap<String, TaskRun>()
+    /** Signals a waiting MCP call the moment this task reaches a final state. */
+    private val completion = ConcurrentHashMap<String, java.util.concurrent.CountDownLatch>()
+    /** commandId -> taskId, so a retried command never runs twice. */
+    private var commands = CommandLedger()
+    private val commandFile = File(context.filesDir, "tasks/commands.json")
 
     /** Serialises start/resume/cancel decisions so two calls cannot race. */
     private val lifecycleLock = Any()
@@ -94,6 +99,7 @@ class TaskManager(private val context: Context) {
     private val recovering = java.util.concurrent.atomic.AtomicBoolean(false)
 
     init {
+        runCatching { commands = CommandLedger.parse(commandFile.readText()) }
         // A run saved as running after a process restart has no thread. Mark it
         // interrupted so status is honest and resume can pick it up.
         runCatching {
@@ -107,7 +113,11 @@ class TaskManager(private val context: Context) {
         }
     }
 
-    fun start(definition: TaskDefinition, approvedPlanHash: String? = null): TaskRun {
+    fun start(
+        definition: TaskDefinition,
+        approvedPlanHash: String? = null,
+        commandId: String = ""
+    ): TaskRun {
         requirePlanApproval(definition, approvedPlanHash)
         val cancelFlag = AtomicBoolean(false)
         val initial = TaskRun(
@@ -117,14 +127,68 @@ class TaskManager(private val context: Context) {
             approvedPlanHash = approvedPlanHash.orEmpty()
         )
         synchronized(lifecycleLock) {
+            val existing = commands.taskIdFor(commandId)
+            if (commandId.isNotBlank() && existing != null) {
+                return store.load(existing) ?: initial
+            }
+            if (commandId.isNotBlank()) rememberCommand(commandId, definition.taskId)
             cancels[definition.taskId] = cancelFlag
             active[definition.taskId] = initial
+            completion[definition.taskId] = java.util.concurrent.CountDownLatch(1)
             store.save(initial)
             executorService.execute {
                 runTask(definition, cancelFlag, startAt = 0, resumeFrom = null, approvedPlanHash = approvedPlanHash.orEmpty())
             }
         }
         return initial
+    }
+
+    /** Task id already accepted for this command id, or null. */
+    fun taskIdForCommand(commandId: String): String? =
+        commands.taskIdFor(commandId)?.takeIf { it.isNotBlank() }
+
+    private fun rememberCommand(commandId: String, taskId: String) {
+        commands.remember(commandId, taskId)
+        runCatching {
+            commandFile.parentFile?.mkdirs()
+            commandFile.writeText(commands.toJson().toString())
+        }
+    }
+
+    /**
+     * Blocks until the task finishes or [timeoutMs] expires. One MCP call can
+     * then return the final result instead of many polling round trips.
+     */
+    fun waitFor(taskId: String, timeoutMs: Long): JSONObject {
+        val startedAt = System.currentTimeMillis()
+        val first = active[taskId] ?: store.load(taskId)
+            ?: return JSONObject().put("ok", false).put("error", "Unknown task id")
+        if (!TaskLifecycle.isActive(first.status)) {
+            return JSONObject()
+                .put("ok", true)
+                .put("timedOut", false)
+                .put("waitedMs", 0L)
+                .put("task", first.summaryJson())
+        }
+        val latch = completion.computeIfAbsent(taskId) { java.util.concurrent.CountDownLatch(1) }
+        // The task may have finished between the status read and the latch.
+        val current = active[taskId] ?: store.load(taskId)
+        if (current == null || !TaskLifecycle.isActive(current.status)) {
+            return JSONObject()
+                .put("ok", true)
+                .put("timedOut", false)
+                .put("waitedMs", 0L)
+                .put("task", current?.summaryJson() ?: JSONObject())
+        }
+        val finished = runCatching {
+            latch.await(timeoutMs.coerceIn(500L, 20000L), java.util.concurrent.TimeUnit.MILLISECONDS)
+        }.getOrDefault(false)
+        val run = active[taskId] ?: store.load(taskId)
+        return JSONObject()
+            .put("ok", true)
+            .put("timedOut", !finished)
+            .put("waitedMs", System.currentTimeMillis() - startedAt)
+            .put("task", run?.summaryJson() ?: JSONObject())
     }
 
     /**
@@ -188,6 +252,7 @@ class TaskManager(private val context: Context) {
                 approvedPlanHash = saved.approvedPlanHash
             )
             active[taskId] = resumed
+            completion[taskId] = java.util.concurrent.CountDownLatch(1)
             store.save(resumed)
             executorService.execute {
                 runTask(saved.definition, cancelFlag, startAt, saved, approvedPlanHash = saved.approvedPlanHash)
@@ -227,7 +292,15 @@ class TaskManager(private val context: Context) {
                 override fun execute(step: com.omnicontrol.engine.TaskStep): com.omnicontrol.engine.StepOutcome {
                     ScreenCaptureState.taskId = definition.taskId
                     ScreenCaptureState.stepId = step.id
-                    return stepExecutor.execute(step)
+                    val stepStartedAt = System.currentTimeMillis()
+                    val outcome = stepExecutor.execute(step)
+                    // Real local measurement: no fixed estimate is reported.
+                    Diagnostics.performance.record(
+                        "step_" + step.kind,
+                        (System.currentTimeMillis() - stepStartedAt).coerceAtLeast(1),
+                        outcome.ok
+                    )
+                    return outcome
                 }
             },
             cancelled = { cancelFlag.get() },
@@ -255,6 +328,8 @@ class TaskManager(private val context: Context) {
         ScreenCaptureState.stepId = ""
         // Remove only this run's flag; a newer run may have replaced it.
         cancels.remove(definition.taskId, cancelFlag)
+        // Wake every waiting task_wait call in the same instant the run ends.
+        completion.remove(definition.taskId)?.countDown()
         OverlayCommandBus.publishStatus(
             context,
             if (run.status == TaskStatus.COMPLETED) "DONE" else "ERROR",

@@ -350,22 +350,26 @@ class AndroidStepExecutor(
             }
             "screenshot" -> {
                 val quality = step.paramInt("quality", 80)
-                val bytes = ScreenCaptureService.decodeScreenshot(context, quality, 1f)
+                val frame = ScreenCaptureService.captureFrame(context, quality, 1f)
                     ?: return StepOutcome.failure(
                         FailureKind.PERMISSION_DENIED,
                         "Screen capture is not running. Ask the phone owner to grant screen capture in OmniControl."
                     )
                 val meta = ScreenshotStoreHolder.store(context).save(
-                    bytes,
-                    context.resources.displayMetrics.widthPixels,
-                    context.resources.displayMetrics.heightPixels,
+                    frame.jpeg,
+                    frame.width,
+                    frame.height,
                     taskId = ScreenCaptureState.taskId,
                     stepId = step.id
                 )
                 StepOutcome.success("screenshot saved", data = JSONObject()
                     .put("screenshot", meta ?: JSONObject())
-                    .put("sha256", ScreenshotStore.sha256(bytes))
-                    .put("bytes", bytes.size))
+                    .put("sha256", ScreenshotStore.sha256(frame.jpeg))
+                    .put("bytes", frame.jpeg.size)
+                    .put("width", frame.width)
+                    .put("height", frame.height)
+                    .put("captureMs", frame.captureMs)
+                    .put("encodeMs", frame.encodeMs))
             }
             "ocr" -> {
                 val bytes = ScreenCaptureService.decodeScreenshot(context, step.paramInt("quality", 80), 1f)

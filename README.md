@@ -74,6 +74,19 @@ The staging Worker is deployed with its own Durable Object namespace. Production
 - Approval notifications (`IMPORTANCE_HIGH`) include Approve/Deny actions; Android 13+ asks for notification permission on first launch.
 - Existing MCP tools and device-control features are unchanged (device status, list/launch apps, read screen, tap, type text, go back, floating bubble, sensitive-action approval, emergency stop).
 
+## OC Live engine (0.8.0)
+
+- **Real image content.** `omnicontrol_screenshot` returns an MCP `image` content block (`mimeType: image/jpeg`, base64 `data`), not base64 in a text field. `omnicontrol_screen_snapshot` and `omnicontrol_understand_screen` accept `includeImage=true` to return the accessibility tree and the screen image in one result.
+- **Relay-safe frames.** Every frame is resized and re-encoded until raw JPEG plus base64 and JSON stay under the 1 MiB WebSocket message limit. Default raw budget is 700 KB (`maxBytes` 90000..700000).
+- **True coordinates.** The reply reports the real encoded `imageWidth`/`imageHeight`, the `displayWidth`/`displayHeight`, and the `scaleX`/`scaleY` needed to map accessibility pixels to image pixels. Tap coordinates stay normalized 0..1.
+- **Rotation safe.** A display change recreates the virtual display, so frames and coordinates follow the new orientation.
+- **One-call completion.** `omnicontrol_task_wait` blocks on the phone until the task ends (or 20 s) and returns the final status, replacing repeated polling.
+- **Idempotent commands.** `omnicontrol_task_start` accepts `commandId`; a retried request with the same id returns the existing task and never starts a second run.
+- **Action batching.** Up to five consecutive plain gestures run in one batch window; verification, waits, typing and sensitive steps always break the batch. State is still saved after every step for resume.
+- **Measured timings.** Step, screenshot capture and encode durations feed `omnicontrol_performance_report`; no numbers are invented.
+
+If an MCP client does not render `image` content blocks, it still receives the structured accessibility tree and must not be told that the AI saw the image.
+
 ## Tests
 
 - `node --test cloudflare/oauth.test.mjs cloudflare/bearer.test.mjs` — 34 unit tests (the 23 OAuth tests above plus bearer issue/status/use/reject/revoke/re-issue, cross-device isolation, credential separation and no-secret-logging).

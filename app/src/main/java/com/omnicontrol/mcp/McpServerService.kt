@@ -396,7 +396,8 @@ class McpServerService : Service() {
         private val alwaysAllowedTools = setOf(
             "omnicontrol_device_status",
             "omnicontrol_activity_log",
-            "omnicontrol_performance_report"
+            "omnicontrol_performance_report",
+            "omnicontrol_task_wait"
         )
 
         private fun route(id: Any?, name: String, args: JSONObject): JSONObject = when (name) {
@@ -466,7 +467,7 @@ class McpServerService : Service() {
                 if (args.optBoolean("includeOcr", false)) {
                     json.put("ocr", ocrNow(80))
                 }
-                toolResult(id, json.toString())
+                screenWithOptionalImage(id, json, args)
             }
             "omnicontrol_find_element" -> {
                 val query = args.optString("text")
@@ -486,7 +487,7 @@ class McpServerService : Service() {
                     ?: return toolError(id, "Enable OmniControl Accessibility in Android settings first")
                 val json = ScreenUnderstanding.analyze(snapshot).toJson()
                 addDrawingIfAny(json, snapshot)
-                toolResult(id, json.toString())
+                screenWithOptionalImage(id, json, args)
             }
             "omnicontrol_wait_for_change" -> waitTool(id, args)
             "omnicontrol_screen_ocr" -> toolResult(id, ocrNow(args.optInt("quality", 80)).toString())
@@ -585,6 +586,15 @@ class McpServerService : Service() {
             // ---- tasks ----
             "omnicontrol_task_start" -> taskStart(id, args)
             "omnicontrol_task_status" -> toolResult(id, tasks.status(args.optString("taskId").ifBlank { null }).toString())
+            "omnicontrol_task_wait" -> {
+                val taskId = args.optString("taskId")
+                if (taskId.isBlank()) toolError(id, "taskId is required")
+                else {
+                    // Keep the wait under the relay's 30 s request timeout.
+                    val timeout = args.optLong("timeoutMs", 15000L).coerceIn(500L, 20000L)
+                    toolResult(id, tasks.waitFor(taskId, timeout).toString())
+                }
+            }
             "omnicontrol_task_cancel" -> {
                 val taskId = args.optString("taskId")
                 if (tasks.cancel(taskId)) toolResult(id, "Task $taskId cancelled")
@@ -913,34 +923,110 @@ class McpServerService : Service() {
             return OcrProcessor.recognise(this@McpServerService, bytes)
         }
 
+        /**
+         * Captures one frame that is guaranteed to fit the relay message and
+         * reports the real JPEG dimensions, not a guessed display size.
+         */
         private fun screenshotTool(id: Any?, args: JSONObject): JSONObject {
             val quality = args.optInt("quality", 85).coerceIn(30, 100)
             val scale = args.optDouble("scale", 1.0).toFloat().coerceIn(0.1f, 1f)
+            val maxBytes = args.optInt(
+                "maxBytes",
+                com.omnicontrol.capture.ScreenImage.RELAY_SAFE_RAW_BYTES
+            )
             val request = ScreenCaptureState.captureRequest
                 ?: return toolError(id, "Screen capture is not running. Ask the phone owner to grant screen capture in OmniControl.")
-            val bytes = request(quality, scale, 5000L)
-                ?: return toolError(id, "No frame arrived from MediaProjection in time")
-            val metrics = resources.displayMetrics
+            val frame = request(quality, scale, 5000L, maxBytes)
+                ?: return toolError(
+                    id,
+                    "No frame reached the relay. Screen capture is off, MediaProjection sent no frame, or the frame was too large after resizing. Check omnicontrol_capture_status."
+                )
             val meta = ScreenshotStoreHolder.store(this@McpServerService).save(
-                bytes,
-                (metrics.widthPixels * scale).toInt(),
-                (metrics.heightPixels * scale).toInt(),
+                frame.jpeg,
+                frame.width,
+                frame.height,
                 taskId = ScreenCaptureState.taskId,
                 stepId = ScreenCaptureState.stepId
             )
-            val summary = JSONObject()
-                .put("mimeType", "image/jpeg")
-                .put("bytes", bytes.size)
-                .put("sha256", ScreenshotStore.sha256(bytes))
-                .put("quality", quality)
-                .put("scale", scale)
-                .put("capturedAt", System.currentTimeMillis())
-                .put("streamSeq", ScreenCaptureState.seq)
+            val summary = imageSummary(frame)
+                .put("sha256", ScreenshotStore.sha256(frame.jpeg))
                 .put("savedFile", meta?.optString("file") ?: "")
+                .put("streamSeq", ScreenCaptureState.seq)
                 .put("taskId", ScreenCaptureState.taskId)
                 .put("stepId", ScreenCaptureState.stepId)
-            val base64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+            val base64 = Base64.encodeToString(frame.jpeg, Base64.NO_WRAP)
             return McpProtocol.toolResultWithImage(id, summary.toString(), "image/jpeg", base64)
+        }
+
+        /** Metadata shared by every tool that returns a real image. */
+        private fun imageSummary(frame: com.omnicontrol.capture.CapturedFrame): JSONObject {
+            val metrics = resources.displayMetrics
+            val display = com.omnicontrol.capture.ScreenImage.Size(
+                metrics.widthPixels, metrics.heightPixels
+            )
+            val image = com.omnicontrol.capture.ScreenImage.Size(frame.width, frame.height)
+            val report = com.omnicontrol.capture.ScreenImage.coordinateReport(display, image)
+            com.omnicontrol.diagnostics.Diagnostics.performance.record(
+                "screenshot_capture", frame.captureMs.coerceAtLeast(1), true
+            )
+            com.omnicontrol.diagnostics.Diagnostics.performance.record(
+                "screenshot_encode", frame.encodeMs.coerceAtLeast(1), true
+            )
+            return JSONObject()
+                .put("mimeType", "image/jpeg")
+                .put("bytes", frame.jpeg.size)
+                .put("base64Bytes", frame.base64Bytes)
+                .put("width", frame.width)
+                .put("height", frame.height)
+                .put("imageWidth", frame.width)
+                .put("imageHeight", frame.height)
+                .put("displayWidth", display.width)
+                .put("displayHeight", display.height)
+                .put("coordinates", JSONObject(report))
+                .put("quality", frame.quality)
+                .put("scale", frame.scale)
+                .put("fresh", frame.fresh)
+                .put("ageMs", (System.currentTimeMillis() - frame.capturedAt).coerceAtLeast(0))
+                .put("capturedAt", frame.capturedAt)
+                .put("captureMs", frame.captureMs)
+                .put("encodeMs", frame.encodeMs)
+        }
+
+        /**
+         * Adds a real MCP image to a structured screen result when the client
+         * asks for it. If capture fails, the JSON says so; it never claims that
+         * the AI received a screen image.
+         */
+        private fun screenWithOptionalImage(
+            id: Any?,
+            payload: JSONObject,
+            args: JSONObject
+        ): JSONObject {
+            if (!args.optBoolean("includeImage", false)) {
+                return toolResult(id, payload.toString())
+            }
+            val request = ScreenCaptureState.captureRequest
+            if (request == null) {
+                payload.put("imageError", "Screen capture is not running. The structured tree is complete, but no image was sent.")
+                return toolResult(id, payload.toString())
+            }
+            val frame = request(
+                args.optInt("quality", 80).coerceIn(30, 100),
+                args.optDouble("scale", 1.0).toFloat().coerceIn(0.1f, 1f),
+                5000L,
+                com.omnicontrol.capture.ScreenImage.rawBudgetForText(
+                    payload.toString().length,
+                    args.optInt("maxBytes", com.omnicontrol.capture.ScreenImage.RELAY_SAFE_RAW_BYTES)
+                )
+            )
+            if (frame == null) {
+                payload.put("imageError", "MediaProjection sent no frame, or the frame was too large for the relay. No image was sent.")
+                return toolResult(id, payload.toString())
+            }
+            payload.put("image", imageSummary(frame))
+            return McpProtocol.toolResultWithImage(
+                id, payload.toString(), "image/jpeg", Base64.encodeToString(frame.jpeg, Base64.NO_WRAP)
+            )
         }
 
         private fun streamFrame(id: Any?, args: JSONObject): JSONObject {
@@ -972,6 +1058,18 @@ class McpServerService : Service() {
 
         private fun taskStart(id: Any?, args: JSONObject): JSONObject {
             val steps = args.optJSONArray("steps") ?: return toolError(id, "'steps' must be an array")
+            val commandId = args.optString("commandId").take(80)
+            // Retried requests after a reconnect must not run the plan twice.
+            tasks.taskIdForCommand(commandId)?.let { existing ->
+                return toolResult(
+                    id,
+                    tasks.status(existing)
+                        .put("duplicate", true)
+                        .put("commandId", commandId)
+                        .put("message", "This command was already accepted. No second run started.")
+                        .toString()
+                )
+            }
             val taskId = "task-" + UUID.randomUUID().toString().take(8)
             val definition = try {
                 TaskParser.parse(args.optString("title"), steps, taskId)
@@ -1003,7 +1101,7 @@ class McpServerService : Service() {
                 approvedPlanHash = PreviewApprovalRegistry.grant(preview)
             }
             val run = try {
-                tasks.start(definition, approvedPlanHash.takeIf { it.isNotBlank() })
+                tasks.start(definition, approvedPlanHash.takeIf { it.isNotBlank() }, commandId)
             } catch (error: TaskApprovalRequiredException) {
                 return toolError(id, error.message ?: "The task plan needs on-phone approval")
             }

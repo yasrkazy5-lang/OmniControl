@@ -85,8 +85,15 @@ object McpToolCatalog {
         // ---- structured screen reading ----
         tools.put(tool(
             "omnicontrol_screen_snapshot",
-            "Returns structured screen data: size, package, windows/dialogs, and every visible element with its id, text, content description, class, exact pixel bounds, center point, and clickable/editable/password/focused/scrollable flags. Use element ids with omnicontrol_tap_element.",
-            obj("includeElements" to prop("boolean"), "includeOcr" to prop("boolean"))
+            "Returns structured screen data: size, package, windows/dialogs, and every visible element with its id, text, content description, class, exact pixel bounds, center point, and clickable/editable/password/focused/scrollable flags. Set includeImage=true to get the real JPEG screen image in the same MCP result (true image content, not base64 text). Use element ids with omnicontrol_tap_element.",
+            obj(
+                "includeElements" to prop("boolean"),
+                "includeOcr" to prop("boolean"),
+                "includeImage" to prop("boolean"),
+                "quality" to prop("integer").put("minimum", 30).put("maximum", 100),
+                "scale" to prop("number").put("minimum", 0.1).put("maximum", 1.0),
+                "maxBytes" to prop("integer").put("minimum", 90000).put("maximum", 700000)
+            )
         ))
         tools.put(tool(
             "omnicontrol_find_element",
@@ -100,8 +107,13 @@ object McpToolCatalog {
         ))
         tools.put(tool(
             "omnicontrol_understand_screen",
-            "Returns a semantic reading of the current screen: app, screen title, screen kind (form, list, dialog, permission, keyboard, empty), visible dialogs, primary/navigation/destructive actions with their element ids, input fields, privacy risks and concrete suggested next steps. Use it before you plan a task instead of raw element parsing.",
-            obj()
+            "Returns a semantic reading of the current screen: app, screen title, screen kind (form, list, dialog, permission, keyboard, empty), visible dialogs, primary/navigation/destructive actions with their element ids, input fields, privacy risks and concrete suggested next steps. Use it before you plan a task instead of raw element parsing. Set includeImage=true to receive the real JPEG image beside the structured data in one call.",
+            obj(
+                "includeImage" to prop("boolean"),
+                "quality" to prop("integer").put("minimum", 30).put("maximum", 100),
+                "scale" to prop("number").put("minimum", 0.1).put("maximum", 1.0),
+                "maxBytes" to prop("integer").put("minimum", 90000).put("maximum", 700000)
+            )
         ))
         tools.put(tool(
             "omnicontrol_wait_for_change",
@@ -176,10 +188,11 @@ object McpToolCatalog {
         ))
         tools.put(tool(
             "omnicontrol_screenshot",
-            "Captures one screenshot through the user-granted MediaProjection session and returns it as a JPEG image plus metadata (size, hash, timestamp, linked task/step when a task is running).",
+            "Captures one screenshot through the user-granted MediaProjection session and returns it as a real MCP image (type=image, mimeType=image/jpeg) plus metadata: real image width/height, display width/height, coordinate scale, freshness, capture time and encode time. The frame is resized and re-encoded automatically so base64 stays under the relay's message limit.",
             obj(
                 "quality" to prop("integer").put("minimum", 30).put("maximum", 100),
-                "scale" to prop("number").put("minimum", 0.1).put("maximum", 1.0)
+                "scale" to prop("number").put("minimum", 0.1).put("maximum", 1.0),
+                "maxBytes" to prop("integer").put("minimum", 90000).put("maximum", 700000)
             )
         ))
         tools.put(tool(
@@ -204,9 +217,10 @@ object McpToolCatalog {
         // ---- long task engine ----
         tools.put(tool(
             "omnicontrol_task_start",
-            "Starts a long task of ordered steps and returns a taskId immediately. Step kinds: launch_app, tap, tap_element, long_press, double_tap, swipe, scroll, type_text, press_key, back, home, recents, wait, wait_change, wait_element, screenshot, snapshot, ocr, understand_screen, verify_element. Each step can set expectElement, expectText or expectChange to verify the result, plus timeoutMs and retries. A plan with a sensitive step starts only after the phone owner approves its exact preview; a changed plan needs a new approval.",
+            "Starts a long task of ordered steps and returns a taskId immediately. Step kinds: launch_app, tap, tap_element, long_press, double_tap, swipe, scroll, type_text, press_key, back, home, recents, wait, wait_change, wait_element, screenshot, snapshot, ocr, understand_screen, verify_element. Each step can set expectElement, expectText or expectChange to verify the result, plus timeoutMs and retries. Consecutive plain gestures run back-to-back without extra AI round trips. Send a commandId to make retries safe: the same commandId never starts a second run. A plan with a sensitive step starts only after the phone owner approves its exact preview; a changed plan needs a new approval.",
             obj(
                 "title" to prop("string").put("maxLength", 200),
+                "commandId" to prop("string").put("maxLength", 80),
                 "steps" to prop("array").put("items", prop("object").put("additionalProperties", true)).put("minItems", 1).put("maxItems", 60)
             ),
             required = listOf("title", "steps")
@@ -215,6 +229,15 @@ object McpToolCatalog {
             "omnicontrol_task_status",
             "Returns progress percent, the current step, attempts, saved state and the last failure reason. Give taskId, or omit it for every known task.",
             obj("taskId" to prop("string"))
+        ))
+        tools.put(tool(
+            "omnicontrol_task_wait",
+            "Waits on the phone until the task ends, then returns its final status, completed steps and last failure. This replaces repeated task_status polling and removes idle round trips. It returns timedOut=true if the timeout expires while the task still runs.",
+            obj(
+                "taskId" to prop("string"),
+                "timeoutMs" to prop("integer").put("minimum", 500).put("maximum", 20000)
+            ),
+            required = listOf("taskId")
         ))
         tools.put(tool(
             "omnicontrol_task_cancel",

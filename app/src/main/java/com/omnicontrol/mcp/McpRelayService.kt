@@ -451,7 +451,22 @@ class McpRelayService : Service() {
                         .put("exception", error.javaClass.simpleName)
                         .toString())
             }
-            webSocket.send(response.toString())
+            val text = response.toString()
+            // Cloudflare drops a WebSocket message above 1 MiB. Fail with a
+            // clear tool error instead of losing the reply silently.
+            if (text.toByteArray(Charsets.UTF_8).size > MAX_RELAY_REPLY_BYTES) {
+                val fallback = JSONObject()
+                    .put("type", "response")
+                    .put("id", requestId)
+                    .put("status", 502)
+                    .put("body", JSONObject()
+                        .put("error", "MCP reply exceeded the relay message limit")
+                        .put("detail", "Ask for a smaller screenshot: lower maxBytes or scale. No image was delivered.")
+                        .toString())
+                webSocket.send(fallback.toString())
+            } else if (!webSocket.send(text)) {
+                postState { RelayState.lastError = "Relay rejected a reply; reconnecting" }
+            }
         }
     }
 
@@ -530,7 +545,8 @@ class McpRelayService : Service() {
         const val EXTRA_DECISION = "decision"
         const val EXTRA_CLIENT_ID = "client_id"
         const val RELAY_BASE_URL = "https://omnicontrol-relay-staging.yasrkazy5.workers.dev"
-        private const val LOCAL_MCP_URL = "http://127.0.0.1:8765/mcp"
+                private const val MAX_RELAY_REPLY_BYTES = 1_000_000
+        private const val LOCAL_MCP_URL ="http://127.0.0.1:8765/mcp"
         private const val AUTH_REQUEST_TTL_MS = 5 * 60 * 1000L
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val MCP_FORWARDED_HEADERS = listOf(
