@@ -187,8 +187,17 @@ object McpToolCatalog {
             obj()
         ))
         tools.put(tool(
+            "omnicontrol_get_screenshot",
+            "Returns the real current screen as an MCP image so the model can LOOK at it. The tool result contains an image content block (type=image, mimeType=image/jpeg, base64 data) from the phone's active screen-capture session, plus text metadata: real image width/height, display width/height, scaleX/scaleY, freshness, age and capture time. Use it before and after visual tasks, together with omnicontrol_read_screen for text and element bounds. It never returns base64 inside a text field. If capture is off, it returns an error and no image.",
+            obj(
+                "quality" to prop("integer").put("minimum", 30).put("maximum", 100),
+                "scale" to prop("number").put("minimum", 0.1).put("maximum", 1.0),
+                "maxBytes" to prop("integer").put("minimum", 90000).put("maximum", 700000)
+            )
+        ))
+        tools.put(tool(
             "omnicontrol_screenshot",
-            "Captures one screenshot through the user-granted MediaProjection session and returns it as a real MCP image (type=image, mimeType=image/jpeg) plus metadata: real image width/height, display width/height, coordinate scale, freshness, capture time and encode time. The frame is resized and re-encoded automatically so base64 stays under the relay's message limit.",
+            "Same real MCP image result as omnicontrol_get_screenshot, kept for existing clients: it returns an image content block (type=image, mimeType=image/jpeg) plus metadata, never base64 text. The frame is resized and re-encoded automatically so base64 stays under the relay's message limit.",
             obj(
                 "quality" to prop("integer").put("minimum", 30).put("maximum", 100),
                 "scale" to prop("number").put("minimum", 0.1).put("maximum", 1.0),

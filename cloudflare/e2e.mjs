@@ -77,6 +77,7 @@ class FakeDevice {
     this.credential = credential;
     this.packets = [];
     this.socket = null;
+    this.imageBase64 = "";
   }
   device(path, options = {}) {
     return http(options.method || "GET", "/device/" + this.id + path, { ...options, token: this.credential });
@@ -98,10 +99,12 @@ class FakeDevice {
         // Simulates the local Android MCP server (127.0.0.1:8765/mcp).
         let id = null;
         let method = null;
+        let toolName = null;
         try {
           const rpc = JSON.parse(packet.body);
           id = rpc.id;
           method = rpc.method;
+          toolName = rpc.params?.name ?? null;
         } catch {}
         this.lastMcpHeaders = packet.headers || {};
         let result = { echoDeviceId: this.id, method, protocolVersion: "2024-11-05" };
@@ -115,6 +118,16 @@ class FakeDevice {
             _meta: { "io.modelcontextprotocol/serverInfo": { name: "OmniControl", version: "0.2.0" } },
             ttlMs: 0,
             cacheScope: "private"
+          };
+        } else if (method === "tools/call" && toolName === "omnicontrol_get_screenshot") {
+          // Same result shape the Android server builds for a real frame.
+          result = {
+            resultType: "complete",
+            content: [
+              { type: "text", text: JSON.stringify({ tool: "omnicontrol_get_screenshot", mimeType: "image/jpeg", imageWidth: 720, imageHeight: 1600 }) },
+              { type: "image", mimeType: "image/jpeg", data: this.imageBase64 || "" }
+            ],
+            isError: false
           };
         } else if (method === "tools/list" && this.lastMcpHeaders["mcp-method"] === "tools/list") {
           result = {
@@ -524,6 +537,33 @@ async function run() {
     assert.equal(response.json.result.ttlMs, 0);
     assert.equal(response.json.result.cacheScope, "private");
     assert.equal(device.lastMcpHeaders["mcp-method"], "tools/list");
+  });
+
+  await step("18. a large image content block passes the relay unchanged", async () => {
+    // 620 KB of bytes becomes about 827 KB of base64: close to the 1 MiB
+    // WebSocket ceiling, which is where a dropped image would show up.
+    const raw = Buffer.alloc(620000);
+    for (let i = 0; i < raw.length; i++) raw[i] = i % 251;
+    device.imageBase64 = raw.toString("base64");
+    const headers = { "MCP-Protocol-Version": "2026-07-28", "Mcp-Method": "tools/call", "Mcp-Name": "omnicontrol_get_screenshot" };
+    const response = await mcpCall(
+      deviceId,
+      modernToken,
+      modernRpc(18, "tools/call", { name: "omnicontrol_get_screenshot", arguments: {} }),
+      headers
+    );
+    assert.equal(response.status, 200, response.text.slice(0, 300));
+    const content = response.json.result.content;
+    assert.equal(content.length, 2);
+    assert.equal(content[0].type, "text");
+    assert.equal(content[1].type, "image");
+    assert.equal(content[1].mimeType, "image/jpeg");
+    assert.equal(content[1].data.length, device.imageBase64.length);
+    assert.equal(content[1].data, device.imageBase64);
+    const meta = JSON.parse(content[0].text);
+    assert.equal(meta.imageWidth, 720);
+    assert.equal(meta.imageHeight, 1600);
+    console.log("      image bytes through relay:", content[1].data.length);
   });
 
   device.close();

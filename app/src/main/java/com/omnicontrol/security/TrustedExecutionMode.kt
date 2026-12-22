@@ -126,7 +126,8 @@ object ExecutionApprovalPolicy {
 
     private val readOnlyTools = setOf(
         "read_screen", "device_status", "list_apps", "screen_snapshot", "find_element",
-        "capture_status", "task_status", "task_list", "activity_log", "performance_report"
+        "capture_status", "task_status", "task_list", "activity_log", "performance_report",
+        "screenshot", "get_screenshot", "stream_frame", "read_drawing", "task_wait"
     )
 
     private val gestureTools = setOf("tap", "tap_element", "long_press", "double_tap")

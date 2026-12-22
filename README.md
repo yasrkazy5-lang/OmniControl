@@ -74,8 +74,10 @@ The staging Worker is deployed with its own Durable Object namespace. Production
 - Approval notifications (`IMPORTANCE_HIGH`) include Approve/Deny actions; Android 13+ asks for notification permission on first launch.
 - Existing MCP tools and device-control features are unchanged (device status, list/launch apps, read screen, tap, type text, go back, floating bubble, sensitive-action approval, emergency stop).
 
-## OC Live engine (0.8.0)
+## OC Live engine (0.8.1)
 
+- **Dedicated visual tool.** `omnicontrol_get_screenshot` returns the current screen as a real MCP `image` content block (`type: image`, `mimeType: image/jpeg`, base64 `data`) plus text metadata. `omnicontrol_read_screen` stays unchanged for text and accessibility bounds; use both together. `omnicontrol_screenshot` is kept as a compatible alias.
+- **Size guard.** The phone measures the full reply before sending. If it is above the relay limit, it captures again with a smaller raw budget. If no frame fits, it returns an error and no image.
 - **Real image content.** `omnicontrol_screenshot` returns an MCP `image` content block (`mimeType: image/jpeg`, base64 `data`), not base64 in a text field. `omnicontrol_screen_snapshot` and `omnicontrol_understand_screen` accept `includeImage=true` to return the accessibility tree and the screen image in one result.
 - **Relay-safe frames.** Every frame is resized and re-encoded until raw JPEG plus base64 and JSON stay under the 1 MiB WebSocket message limit. Default raw budget is 700 KB (`maxBytes` 90000..700000).
 - **True coordinates.** The reply reports the real encoded `imageWidth`/`imageHeight`, the `displayWidth`/`displayHeight`, and the `scaleX`/`scaleY` needed to map accessibility pixels to image pixels. Tap coordinates stay normalized 0..1.
@@ -90,7 +92,7 @@ If an MCP client does not render `image` content blocks, it still receives the s
 ## Tests
 
 - `node --test cloudflare/oauth.test.mjs cloudflare/bearer.test.mjs` — 34 unit tests (the 23 OAuth tests above plus bearer issue/status/use/reject/revoke/re-issue, cross-device isolation, credential separation and no-secret-logging).
-- `BASE_URL=http://127.0.0.1:8787 node cloudflare/e2e.mjs` — 15 live end-to-end steps against a running Worker (real HTTP + WebSocket) simulating the device, the MCP client and the waiting browser.
+- `BASE_URL=http://127.0.0.1:8787 node cloudflare/e2e.mjs` — 18 live end-to-end steps against a running Worker (real HTTP + WebSocket) simulating the device, the MCP client and the waiting browser. Step 18 sends an 826 KB image content block through the relay and checks it arrives unchanged.
 - CI runs both, then validates the Worker bundle and builds the debug APK.
 
 ## Build locally

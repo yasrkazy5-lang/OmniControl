@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.IBinder
 import android.util.Base64
+import android.util.Log
 import com.omnicontrol.accessibility.AccessibilityController
 import com.omnicontrol.capture.OcrProcessor
 import com.omnicontrol.capture.ScreenCaptureService
@@ -102,6 +103,9 @@ class McpServerService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     companion object {
+        private const val TAG = "OmniControlMcp"
+        /** Keep one reply under the relay's 1 MiB WebSocket message ceiling. */
+        private const val MAX_MCP_REPLY_BYTES = 1_000_000
         @Volatile var isRunning: Boolean = false
             private set
         @Volatile private var instance: McpServerService? = null
@@ -563,7 +567,9 @@ class McpServerService : Service() {
                 .put("mediaProjectionConsent", ScreenCaptureState.running || ScreenCaptureState.captureRequest != null)
                 .put("note", "Streaming is change-driven frame polling, not continuous video")
                 .toString())
-            "omnicontrol_screenshot" -> screenshotTool(id, args)
+            // omnicontrol_get_screenshot is the dedicated visual tool;
+            // omnicontrol_screenshot stays as a compatible alias.
+            "omnicontrol_get_screenshot", "omnicontrol_screenshot" -> screenshotTool(id, args)
             "omnicontrol_stream_start" -> {
                 if (!ScreenCaptureState.running) {
                     toolError(id, "Screen capture is not running. Ask the phone owner to grant screen capture in OmniControl.")
@@ -930,32 +936,68 @@ class McpServerService : Service() {
         private fun screenshotTool(id: Any?, args: JSONObject): JSONObject {
             val quality = args.optInt("quality", 85).coerceIn(30, 100)
             val scale = args.optDouble("scale", 1.0).toFloat().coerceIn(0.1f, 1f)
-            val maxBytes = args.optInt(
+            var maxBytes = args.optInt(
                 "maxBytes",
+                com.omnicontrol.capture.ScreenImage.RELAY_SAFE_RAW_BYTES
+            ).coerceIn(
+                com.omnicontrol.capture.ScreenImage.MIN_RAW_BYTES,
                 com.omnicontrol.capture.ScreenImage.RELAY_SAFE_RAW_BYTES
             )
             val request = ScreenCaptureState.captureRequest
                 ?: return toolError(id, "Screen capture is not running. Ask the phone owner to grant screen capture in OmniControl.")
-            val frame = request(quality, scale, 5000L, maxBytes)
-                ?: return toolError(
-                    id,
-                    "No frame reached the relay. Screen capture is off, MediaProjection sent no frame, or the frame was too large after resizing. Check omnicontrol_capture_status."
+            var frame: com.omnicontrol.capture.CapturedFrame? = null
+            var reply: JSONObject? = null
+            // A reply above the relay's message ceiling is dropped by the
+            // WebSocket. Shrink the raw budget and try again instead of
+            // sending a reply that cannot arrive.
+            for (attempt in 0..2) {
+                val fresh = request(quality, scale, 5000L, maxBytes) ?: break
+                val base64 = Base64.encodeToString(fresh.jpeg, Base64.NO_WRAP)
+                val candidate = McpProtocol.toolResultWithImage(
+                    id, imageSummary(fresh).toString(), "image/jpeg", base64
                 )
+                val size = candidate.toString().toByteArray(Charsets.UTF_8).size
+                Log.i(TAG, "screenshot attempt=$attempt image=${fresh.width}x${fresh.height} " +
+                    "raw=${fresh.jpeg.size} base64=${base64.length} reply=$size")
+                if (size <= MAX_MCP_REPLY_BYTES) {
+                    frame = fresh
+                    reply = candidate
+                    break
+                }
+                maxBytes = (maxBytes * 2 / 3).coerceAtLeast(
+                    com.omnicontrol.capture.ScreenImage.MIN_RAW_BYTES
+                )
+            }
+            val captured = frame ?: return toolError(
+                id,
+                "No image was delivered. Screen capture is off, MediaProjection sent no frame, or every resized frame was still too large for the relay. Check omnicontrol_capture_status."
+            )
+            val sent = reply ?: return toolError(
+                id,
+                "No image was delivered: the encoded reply stays above the relay message limit. Ask for a smaller scale or maxBytes."
+            )
             val meta = ScreenshotStoreHolder.store(this@McpServerService).save(
-                frame.jpeg,
-                frame.width,
-                frame.height,
+                captured.jpeg,
+                captured.width,
+                captured.height,
                 taskId = ScreenCaptureState.taskId,
                 stepId = ScreenCaptureState.stepId
             )
-            val summary = imageSummary(frame)
-                .put("sha256", ScreenshotStore.sha256(frame.jpeg))
+            // The summary was built before the size check; add the storage and
+            // sequence fields to the text block the client already receives.
+            val contents = sent.getJSONObject("result").getJSONArray("content")
+            val text = contents.getJSONObject(0)
+            val enriched = JSONObject(text.getString("text"))
+                .put("sha256", ScreenshotStore.sha256(captured.jpeg))
                 .put("savedFile", meta?.optString("file") ?: "")
                 .put("streamSeq", ScreenCaptureState.seq)
                 .put("taskId", ScreenCaptureState.taskId)
                 .put("stepId", ScreenCaptureState.stepId)
-            val base64 = Base64.encodeToString(frame.jpeg, Base64.NO_WRAP)
-            return McpProtocol.toolResultWithImage(id, summary.toString(), "image/jpeg", base64)
+                .put("imageContentIndex", 1)
+            text.put("text", enriched.toString())
+            Log.i(TAG, "screenshot delivered image=${captured.width}x${captured.height} " +
+                "fresh=${captured.fresh} mime=image/jpeg")
+            return sent
         }
 
         /** Metadata shared by every tool that returns a real image. */

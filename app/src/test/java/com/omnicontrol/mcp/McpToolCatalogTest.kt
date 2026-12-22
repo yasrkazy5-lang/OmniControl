@@ -29,7 +29,7 @@ class McpToolCatalogTest {
             "omnicontrol_screen_snapshot", "omnicontrol_understand_screen", "omnicontrol_find_element", "omnicontrol_wait_for_change",
             "omnicontrol_screen_ocr", "omnicontrol_tap_element", "omnicontrol_long_press",
             "omnicontrol_double_tap", "omnicontrol_swipe", "omnicontrol_scroll", "omnicontrol_press_key",
-            "omnicontrol_capture_status", "omnicontrol_screenshot", "omnicontrol_stream_start",
+            "omnicontrol_capture_status", "omnicontrol_get_screenshot", "omnicontrol_screenshot", "omnicontrol_stream_start",
             "omnicontrol_stream_frame", "omnicontrol_stream_stop", "omnicontrol_task_start",
             "omnicontrol_task_status", "omnicontrol_task_cancel", "omnicontrol_task_resume",
             "omnicontrol_task_list", "omnicontrol_emergency_stop"
@@ -53,6 +53,23 @@ class McpToolCatalogTest {
             assertEquals(false, schema.getBoolean("additionalProperties"))
             assertTrue(tool.getString("description").length > 20)
         }
+    }
+
+    @Test
+    fun `get_screenshot is a dedicated image tool`() {
+        val tool = (0 until tools.length())
+            .map { tools.getJSONObject(it) }
+            .first { it.getString("name") == "omnicontrol_get_screenshot" }
+        val description = tool.getString("description")
+        assertTrue(description.contains("image content block"))
+        assertTrue(description.contains("image/jpeg"))
+        assertTrue(description.contains("omnicontrol_read_screen"))
+        val properties = tool.getJSONObject("inputSchema").getJSONObject("properties")
+        assertTrue(properties.has("quality"))
+        assertTrue(properties.has("scale"))
+        assertTrue(properties.has("maxBytes"))
+        // The text-only reader must stay available next to the image tool.
+        assertTrue("omnicontrol_read_screen" in names())
     }
 
     @Test
