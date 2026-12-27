@@ -227,6 +227,26 @@ object McpToolCatalog {
             obj()
         ))
 
+        // ---- streamed actions ----
+        tools.put(tool(
+            "omnicontrol_actions_stream",
+            "Fast path for streamed commands. Send the AI's actions as one JSON object per command in a plain text chunk; send the next chunk to the same sessionId while the AI is still writing. The phone parses the chunk at once, keeps the unfinished tail, and runs each complete command the moment it closes, so it never waits for the whole reply. Every command has commandId (unique, so a replayed chunk never runs twice), kind (tap, tap_element, long_press, double_tap, swipe, scroll, type_text, press_key, back, home, recents, notifications, launch_app, wait, wait_change, wait_element, verify_element, verify_text, screenshot, snapshot, ocr, understand_screen) and optional params, expectElement, expectText, expectChange, timeoutMs and retries. Consecutive plain taps run as one local batch of up to maxTapsTogether, and any command that verifies a result or is sensitive starts its own run after the normal approval gate. Returns accepted commands with their taskId at once; set waitMs to wait for the last one in the same call.",
+            obj(
+                "sessionId" to prop("string"),
+                "title" to prop("string"),
+                "commands" to prop("string"),
+                "maxTapsTogether" to prop("integer").put("minimum", 1).put("maximum", 5),
+                "waitMs" to prop("integer").put("minimum", 0).put("maximum", 8000)
+            ),
+            required = listOf("commands")
+        ))
+        tools.put(tool(
+            "omnicontrol_actions_cancel",
+            "Stops every run started by one streamed-command session and drops its unfinished text. Use it for an immediate stop of the streamed task.",
+            obj("sessionId" to prop("string")),
+            required = listOf("sessionId")
+        ))
+
         // ---- long task engine ----
         tools.put(tool(
             "omnicontrol_task_start",

@@ -32,7 +32,8 @@ class McpToolCatalogTest {
             "omnicontrol_capture_status", "omnicontrol_get_screenshot", "omnicontrol_screenshot", "omnicontrol_stream_start",
             "omnicontrol_stream_frame", "omnicontrol_stream_stop", "omnicontrol_task_start",
             "omnicontrol_task_status", "omnicontrol_task_cancel", "omnicontrol_task_resume",
-            "omnicontrol_task_list", "omnicontrol_emergency_stop"
+            "omnicontrol_task_list", "omnicontrol_emergency_stop",
+            "omnicontrol_actions_stream", "omnicontrol_actions_cancel"
         ).forEach { assertTrue("missing $it", it in names) }
     }
 

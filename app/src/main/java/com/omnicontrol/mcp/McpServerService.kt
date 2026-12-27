@@ -48,6 +48,8 @@ import java.util.UUID
 class McpServerService : Service() {
     private var server: LocalMcpServer? = null
     private lateinit var tasks: TaskManager
+    /** Live streamed-command sessions; each keeps its unfinished JSON tail. */
+    private val streams = CommandStreams()
     private val startedAt = System.currentTimeMillis()
 
     @Volatile private var lastRequestAt = 0L
@@ -597,6 +599,10 @@ class McpServerService : Service() {
                 ScreenCaptureService.setStream(this@McpServerService, 0.0, ScreenCaptureState.streamQuality)
                 toolResult(id, ScreenCaptureState.statusJson().put("streaming", false).toString())
             }
+
+            // ---- streamed actions ----
+            "omnicontrol_actions_stream" -> actionsStream(id, args)
+            "omnicontrol_actions_cancel" -> actionsCancel(id, args)
 
             // ---- tasks ----
             "omnicontrol_task_start" -> taskStart(id, args)
@@ -1228,6 +1234,150 @@ class McpServerService : Service() {
             return toolResult(id, interpretation.toJson()
                 .put("note", "Marks are shown on screen. They are visual annotations only; no touch was sent.")
                 .toString())
+        }
+
+        /**
+         * One chunk of streamed commands. Only complete JSON objects run, and a
+         * group of consecutive plain taps runs as one local batch.
+         */
+        private fun actionsStream(id: Any?, args: JSONObject): JSONObject {
+            val callStartedAt = System.currentTimeMillis()
+            val chunk = args.optString("commands")
+            val session = streams.openOrGet(
+                sessionId = args.optString("sessionId"),
+                title = args.optString("title"),
+                maxTapsTogether = args.optInt(
+                    "maxTapsTogether",
+                    com.omnicontrol.engine.ActionStreamPlanner.MAX_TAPS_TOGETHER
+                ),
+                now = callStartedAt
+            )
+            val parseStartedAt = System.currentTimeMillis()
+            val parsed = session.parser.feed(chunk)
+            val parseMs = System.currentTimeMillis() - parseStartedAt
+            com.omnicontrol.diagnostics.Diagnostics.performance.record(
+                "stream_parse", parseMs.coerceAtLeast(1), true
+            )
+            if (parsed.commands.isNotEmpty() && session.firstCommandAt == 0L) {
+                session.firstCommandAt = callStartedAt
+            }
+            val plan = com.omnicontrol.engine.ActionStreamPlanner.plan(
+                title = args.optString("title"),
+                commands = parsed.commands,
+                taskIdPrefix = session.id,
+                maxTapsTogether = session.maxTapsTogether
+            )
+            val accepted = JSONArray()
+            val failures = ArrayList<String>(plan.errors)
+            failures.addAll(parsed.errors)
+            var lastTaskId = ""
+            plan.batches.forEach { batch ->
+                val started = startPlanned(batch.definition)
+                if (started.optBoolean("ok")) {
+                    val taskId = started.optString("taskId")
+                    lastTaskId = taskId
+                    session.taskIds.add(taskId)
+                    session.batchesStarted += 1
+                    session.acceptedCommands += batch.commandIds.size
+                    if (session.firstActionStartedAt == 0L) {
+                        session.firstActionStartedAt = System.currentTimeMillis()
+                    }
+                    batch.commandIds.forEachIndexed { index, commandId ->
+                        accepted.put(
+                            JSONObject()
+                                .put("commandId", commandId)
+                                .put("taskId", taskId)
+                                .put("kind", batch.definition.steps.getOrNull(index)?.kind ?: "")
+                        )
+                    }
+                    com.omnicontrol.diagnostics.Diagnostics.performance.record(
+                        "stream_action_start",
+                        (System.currentTimeMillis() - callStartedAt).coerceAtLeast(1),
+                        true
+                    )
+                } else {
+                    failures.add(started.optString("error", "The batch was not started"))
+                }
+            }
+            session.touch()
+            val waitMs = args.optLong("waitMs", 0L).coerceIn(0L, 8000L)
+            val result = JSONObject()
+                .put("ok", failures.isEmpty())
+                .put("sessionId", session.id)
+                .put("accepted", accepted)
+                .put("acceptedCount", accepted.length())
+                .put("batches", plan.batches.size)
+                .put("duplicates", JSONArray(parsed.duplicates))
+                .put("errors", JSONArray(failures))
+                .put("pendingBytes", session.parser.pendingBytes())
+                .put("parseMs", parseMs)
+                .put("elapsedMs", System.currentTimeMillis() - callStartedAt)
+                .put("timeToFirstActionMs", session.statusJson().optLong("timeToFirstActionMs"))
+                .put("note", "Send the next chunk to the same sessionId. The phone runs each accepted command at once.")
+            if (waitMs > 0 && lastTaskId.isNotBlank()) {
+                result.put("lastTask", tasks.waitFor(lastTaskId, waitMs))
+            }
+            return toolResult(id, result.toString())
+        }
+
+        /** Stops every run started by one stream session. */
+        private fun actionsCancel(id: Any?, args: JSONObject): JSONObject {
+            val sessionId = args.optString("sessionId")
+            val session = streams.get(sessionId)
+                ?: return toolError(id, "Unknown sessionId '$sessionId'")
+            var cancelled = 0
+            session.taskIds.forEach { taskId -> if (tasks.cancel(taskId)) cancelled++ }
+            session.parser.reset()
+            return toolResult(id, JSONObject()
+                .put("ok", true)
+                .put("sessionId", session.id)
+                .put("cancelled", cancelled)
+                .put("taskIds", JSONArray(session.taskIds.toList()))
+                .put("message", "The stream was stopped and its pending text was dropped.")
+                .toString())
+        }
+
+        /**
+         * Starts one parsed plan after the same approval gate task_start uses.
+         * A sensitive plan still needs the phone owner's approval first.
+         */
+        private fun startPlanned(definition: com.omnicontrol.engine.TaskDefinition): JSONObject {
+            val preview = ActionPreviewBuilder.build(definition)
+            val requiresApproval = tasks.requiresPlanApproval(definition)
+            var approvedPlanHash = ""
+            if (requiresApproval) {
+                val sensitiveCount = preview.steps.count { it.sensitive }
+                val ask = strings().planPrompt(definition.steps.size, preview.title, sensitiveCount)
+                val approved = ActionApprovalManager.request(this@McpServerService, ask)
+                val rules = com.omnicontrol.security.ApprovalSettings(this@McpServerService).rules
+                audit(
+                    strings().action("step", sensitive = true),
+                    com.omnicontrol.security.ActionRisk.SENSITIVE,
+                    rules.mode,
+                    com.omnicontrol.security.ApprovalReason.SENSITIVE_PROTECTED,
+                    approved,
+                    "plan"
+                )
+                if (!approved) {
+                    return JSONObject().put("ok", false)
+                        .put("error", "The streamed plan was denied, timed out, or no approval overlay is active. Nothing started.")
+                }
+                approvedPlanHash = PreviewApprovalRegistry.grant(preview)
+            }
+            return try {
+                val run = tasks.start(definition, approvedPlanHash.takeIf { it.isNotBlank() }, "")
+                JSONObject()
+                    .put("ok", true)
+                    .put("taskId", definition.taskId)
+                    .put("status", run.status.name)
+                    .put("planApproved", requiresApproval)
+            } catch (error: TaskApprovalRequiredException) {
+                JSONObject().put("ok", false)
+                    .put("error", error.message ?: "The streamed plan needs on-phone approval")
+            } catch (error: Exception) {
+                JSONObject().put("ok", false)
+                    .put("error", "The batch could not start: ${error.message ?: error.javaClass.simpleName}")
+            }
         }
 
         private fun sensitiveApproved(needed: Boolean, description: String): Boolean {

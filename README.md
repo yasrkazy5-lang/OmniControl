@@ -74,6 +74,15 @@ The staging Worker is deployed with its own Durable Object namespace. Production
 - Approval notifications (`IMPORTANCE_HIGH`) include Approve/Deny actions; Android 13+ asks for notification permission on first launch.
 - Existing MCP tools and device-control features are unchanged (device status, list/launch apps, read screen, tap, type text, go back, floating bubble, sensitive-action approval, emergency stop).
 
+## Streamed actions (0.9.0)
+
+- **Run commands while the AI is still writing.** `omnicontrol_actions_stream` takes a plain text chunk of one JSON object per command. The phone parses the chunk at once, keeps the unfinished tail in memory and runs each command the moment its closing brace arrives. A later chunk continues the same `sessionId`, so a command split across two calls still runs once.
+- **Never half a command.** Incomplete JSON is never executed. Broken JSON, plain text and unknown kinds come back in `errors` with the reason. The buffer is bounded so a broken stream cannot grow without limit.
+- **No double run.** Each command carries a `commandId`. A replayed chunk returns `duplicates` and does not run the action again.
+- **Tap batching.** Consecutive plain taps and element taps run as one local batch of up to `maxTapsTogether` (default and maximum 5). A step that verifies a result, types text, waits or is sensitive always runs alone, so a tap never rides on a screen transition that has not happened.
+- **Approvals unchanged.** Every streamed batch passes the same plan approval gate as `omnicontrol_task_start`. A sensitive batch needs the phone owner's approval first. `omnicontrol_actions_cancel` stops a whole stream at once.
+- **Measured.** `stream_parse` and `stream_action_start` timings, and `timeToFirstActionMs` per session, feed `omnicontrol_performance_report`.
+
 ## OC Live engine (0.8.2)
 
 - **Dedicated visual tool.** `omnicontrol_get_screenshot` returns the current screen as a real MCP `image` content block (`type: image`, `mimeType: image/jpeg`, base64 `data`) plus text metadata. `omnicontrol_screenshot` is kept as a compatible alias.
