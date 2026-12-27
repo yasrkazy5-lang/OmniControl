@@ -114,6 +114,39 @@ class TaskEngineTest {
     }
 
     @Test
+    fun `a cancel that arrives during the last step still ends cancelled`() {
+        val store = MemoryStore()
+        val engine = TaskEngine(store, sleeper = {}, clock = { 0L })
+        var cancel = false
+        val executor = object : StepExecutor {
+            override fun execute(step: TaskStep): StepOutcome {
+                // The owner stops the run while the final step is running.
+                cancel = true
+                return StepOutcome.success("ok")
+            }
+        }
+        val run = engine.run(definition(step("s1")), executor, cancelled = { cancel })
+        assertEquals(TaskStatus.CANCELLED, run.status)
+        assertEquals(TaskStatus.CANCELLED, store.load("task-1")!!.status)
+    }
+
+    @Test
+    fun `a wait step that reports cancelled is not retried and cancels the run`() {
+        val store = MemoryStore()
+        val engine = TaskEngine(store, sleeper = {}, clock = { 0L })
+        var calls = 0
+        val executor = object : StepExecutor {
+            override fun execute(step: TaskStep): StepOutcome {
+                calls += 1
+                return StepOutcome.failure(FailureKind.CANCELLED, "cancelled during wait")
+            }
+        }
+        val run = engine.run(definition(step("w1", kind = "wait"), step("s2")), executor)
+        assertEquals(TaskStatus.CANCELLED, run.status)
+        assertEquals("a cancelled step is not retried", 1, calls)
+    }
+
+    @Test
     fun `resume starts at the saved step`() {
         val store = MemoryStore()
         val engine = TaskEngine(store, sleeper = {}, clock = { 0L })

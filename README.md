@@ -76,6 +76,11 @@ The staging Worker is deployed with its own Durable Object namespace. Production
 
 ## Streamed actions (0.9.0)
 
+### 0.9.1 — cancel is now honest
+
+- **A cancel always wins.** A stop that arrives while the last step runs now ends the task as `CANCELLED`, never `COMPLETED`.
+- **A long wait stops at once.** The `wait` step sleeps in 100 ms slices and checks the cancel flag each slice, so a 5 s wait stops in about 100 ms instead of running to the end.
+
 - **Run commands while the AI is still writing.** `omnicontrol_actions_stream` takes a plain text chunk of one JSON object per command. The phone parses the chunk at once, keeps the unfinished tail in memory and runs each command the moment its closing brace arrives. A later chunk continues the same `sessionId`, so a command split across two calls still runs once.
 - **Never half a command.** Incomplete JSON is never executed. Broken JSON, plain text and unknown kinds come back in `errors` with the reason. The buffer is bounded so a broken stream cannot grow without limit.
 - **No double run.** Each command carries a `commandId`. A replayed chunk returns `duplicates` and does not run the action again.

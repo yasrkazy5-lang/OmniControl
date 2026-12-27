@@ -33,7 +33,11 @@ import org.json.JSONObject
  */
 class AndroidStepExecutor(
     private val context: Context,
-    private val planApproved: Boolean = false
+    private val planApproved: Boolean = false,
+    /** Returns true the moment the owner or the client stops the run. */
+    private val cancelled: () -> Boolean = { false },
+    /** Sleeper in small slices so a long wait can see a cancel. */
+    private val sleepSlice: (Long) -> Unit = { Thread.sleep(it) }
 ) : StepExecutor {
     private val waiter = ScreenWaiter()
 
@@ -326,8 +330,17 @@ class AndroidStepExecutor(
             "notifications" -> if (AccessibilityController.openNotifications()) StepOutcome.success("notifications") else StepOutcome.failure(FailureKind.UNKNOWN)
             "wait" -> {
                 val ms = step.paramDouble("ms", 500.0).toLong().coerceIn(50L, 30_000L)
-                Thread.sleep(ms)
-                StepOutcome.success("waited $ms ms")
+                // Sleep in short slices: a cancel takes effect in ~100 ms, not
+                // after the whole wait.
+                var left = ms
+                while (left > 0) {
+                    if (cancelled()) return StepOutcome.failure(FailureKind.CANCELLED, "cancelled during wait")
+                    val slice = left.coerceAtMost(100L)
+                    sleepSlice(slice)
+                    left -= slice
+                }
+                if (cancelled()) StepOutcome.failure(FailureKind.CANCELLED, "cancelled during wait")
+                else StepOutcome.success("waited $ms ms")
             }
             "wait_change", "wait_element", "verify_element", "verify_text" -> {
                 // Verification happens in execute(); a bare wait/verify needs the snapshot.

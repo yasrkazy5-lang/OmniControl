@@ -319,6 +319,9 @@ class TaskEngine(
             }
         }
 
+        // A cancel that arrived during the last step still wins: the owner
+        // must never see COMPLETED for a run they stopped.
+        if (cancelled()) return finish(run, TaskStatus.CANCELLED, "cancelled after the last step", onUpdate)
         return finish(run, TaskStatus.COMPLETED, "task completed", onUpdate)
     }
 

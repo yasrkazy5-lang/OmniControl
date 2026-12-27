@@ -284,7 +284,8 @@ class TaskManager(private val context: Context) {
         // executor does not ask again for the same action step by step.
         val stepExecutor = AndroidStepExecutor(
             context,
-            planApproved = planIsApproved(definition, approvedPlanHash)
+            planApproved = planIsApproved(definition, approvedPlanHash),
+            cancelled = { cancelFlag.get() }
         )
         val run = engine.run(
             definition = definition,
