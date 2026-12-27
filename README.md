@@ -76,6 +76,13 @@ The staging Worker is deployed with its own Durable Object namespace. Production
 
 ## Streamed actions (0.9.0)
 
+### 0.9.2 — the installer accepts the APK (2026-12-27)
+
+- **v1 signature added.** 0.9.0 and 0.9.1 carried only v2 and v3 signatures. 0.9.2 also carries a v1 (JAR) signature, so older installers and some phone file managers stop reporting "the package appears to be invalid".
+- **Same key, same certificate.** SHA-256 `4d78e419755e1002cfba117ad66169d5049f3d9c4f8f0433bfc8ea1dcef5f7d2`, so 0.9.2 installs over any earlier official build.
+- **Install help in the ZIP.** `OmniControl-0.9.2.zip` holds the APK, its sha256 and `HOW_TO_INSTALL.txt`: remove the old app first when an older copy with a different signature blocks the upgrade, then install, and use `adb install -r` if the message stays.
+- File size 51,381,150 bytes, sha256 `9c0511a4208a4821b941ac1a1a055e6f13292d2d92ccba03e5ec976d56b37a76`.
+
 ### 0.9.1 — cancel is now honest
 
 - **A cancel always wins.** A stop that arrives while the last step runs now ends the task as `CANCELLED`, never `COMPLETED`.
