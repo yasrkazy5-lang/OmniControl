@@ -76,6 +76,15 @@ The staging Worker is deployed with its own Durable Object namespace. Production
 
 ## Streamed actions (0.9.0)
 
+### 0.9.3 — read_screen answers sooner (2026-12-27)
+
+- **Capture starts before the tree read.** `omnicontrol_read_screen` asks MediaProjection for a frame on a worker thread, then reads the accessibility tree on another. The two waits overlap instead of adding up.
+- **Shorter image wait.** `omnicontrol_read_screen` waits at most 600 ms for a frame instead of 1,800 ms. `omnicontrol_get_screenshot` keeps the longer wait, so a picture request still tries hard.
+- **Text path is the fast path.** `includeImage=false` returns only the text and skips the image work.
+- **New timings.** `read_screen_text` and `read_screen_image` now appear in `omnicontrol_performance_report`, so the text cost and the image cost are separate.
+- **Same security.** Approvals, MCP and OAuth 2.1 are unchanged. Same signing key and certificate `4d78e419755e1002cfba117ad66169d5049f3d9c4f8f0433bfc8ea1dcef5f7d2`.
+- File size 51,368,096 bytes, sha256 `bc7104b6a5776a8256c4acfbe2cc631fdc218e0858c716b81da5d8d6cd75a9bf`. The speed change is not yet measured on a phone.
+
 ### 0.9.2 — the installer accepts the APK (2026-12-27)
 
 - **v1 signature added.** 0.9.0 and 0.9.1 carried only v2 and v3 signatures. 0.9.2 also carries a v1 (JAR) signature, so older installers and some phone file managers stop reporting "the package appears to be invalid".

@@ -20,7 +20,7 @@ object McpToolCatalog {
         // ---- existing tools (unchanged names/schemas) ----
         tools.put(tool(
             "omnicontrol_read_screen",
-            "Reads visible accessibility text, editable fields, clickable labels, and screen bounds, and also returns the real screen image as an MCP image content block (type=image, mimeType=image/jpeg) after the text block, so the model can LOOK at the screen. Requires Accessibility permission; may expose private on-screen content to the connected AI. Set includeImage=false for text only.",
+            "Reads visible accessibility text, editable fields, clickable labels, and screen bounds, and also returns the real screen image as an MCP image content block (type=image, mimeType=image/jpeg) after the text block, so the model can LOOK at the screen. Requires Accessibility permission; may expose private on-screen content to the connected AI. The text and the image are read at the same time, so the call takes about as long as the slower one. Set includeImage=false for the fastest text-only reply; use omnicontrol_get_screenshot when you need a fresh image and no text.",
             obj(
                 "includeImage" to prop("boolean"),
                 "quality" to prop("integer").put("minimum", 30).put("maximum", 100),

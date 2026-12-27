@@ -4,6 +4,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.os.IBinder
+import android.os.SystemClock
 import android.util.Base64
 import android.util.Log
 import com.omnicontrol.accessibility.AccessibilityController
@@ -39,6 +40,8 @@ import fi.iki.elonen.NanoHTTPD
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
 
 /**
  * Stateless MCP HTTP endpoint bound exclusively to 127.0.0.1.
@@ -112,6 +115,14 @@ class McpServerService : Service() {
          * service returns the newest frame at once when it is still young.
          */
         private const val FAST_CAPTURE_TIMEOUT_MS = 1_800L
+        /**
+         * read_screen starts its frame request before it walks the tree, so
+         * this wait runs in parallel with the tree read. A short ceiling keeps
+         * a static screen from adding its full wait to the reply.
+         */
+        private const val READ_SCREEN_CAPTURE_TIMEOUT_MS = 600L
+        /** Same text ceiling as the legacy screen text, used for the size budget. */
+        private const val READ_SCREEN_TEXT_CHARS = 15_000
         private const val MAX_MCP_REPLY_BYTES = 1_000_000
         @Volatile var isRunning: Boolean = false
             private set
@@ -416,11 +427,17 @@ class McpServerService : Service() {
                 if (!AccessibilityController.isConnected()) {
                     toolError(id, "Enable OmniControl Accessibility in Android settings first")
                 } else {
-                    val text = AccessibilityController.readScreen()
                     // Clients that cached the old tool list can only call this
                     // tool, so the real screen image travels with the text.
                     // Set includeImage=false to get text only.
-                    screenTextWithImage(id, text, args)
+                    // The frame request starts first, so the tree walk and the
+                    // frame wait overlap instead of adding up.
+                    val capture = startReadScreenCapture(args)
+                    val textStartedAt = SystemClock.elapsedRealtime()
+                    val text = AccessibilityController.readScreen()
+                    val textMs = SystemClock.elapsedRealtime() - textStartedAt
+                    Diagnostics.performance.record("read_screen_text", textMs.coerceAtLeast(1), true)
+                    screenTextWithImage(id, text, args, capture, textMs)
                 }
             }
             "omnicontrol_device_status" -> toolResult(id, deviceStatus().toString())
@@ -1054,16 +1071,20 @@ class McpServerService : Service() {
          * The first content block stays exactly the caller's text, so older
          * clients keep working. When capture is off, the reply is text only.
          */
-        private fun screenTextWithImage(id: Any?, text: String, args: JSONObject): JSONObject {
-            if (!args.optBoolean("includeImage", true)) return toolResult(id, text)
-            val request = ScreenCaptureState.captureRequest ?: return toolResult(id, text)
-            val budget = com.omnicontrol.capture.ScreenImage.rawBudgetForText(text.length)
-            val frame = request(
-                args.optInt("quality", 80).coerceIn(30, 100),
-                args.optDouble("scale", 1.0).toFloat().coerceIn(0.1f, 1f),
-                FAST_CAPTURE_TIMEOUT_MS,
-                budget
-            ) ?: return toolResult(id, text)
+        private fun screenTextWithImage(
+            id: Any?,
+            text: String,
+            args: JSONObject,
+            capture: FutureTask<com.omnicontrol.capture.CapturedFrame?>?,
+            textMs: Long
+        ): JSONObject {
+            capture ?: return toolResult(id, text)
+            val waitStartedAt = SystemClock.elapsedRealtime()
+            val frame = runCatching {
+                capture.get(READ_SCREEN_CAPTURE_TIMEOUT_MS + 400L, TimeUnit.MILLISECONDS)
+            }.getOrNull() ?: return toolResult(id, text)
+            val imageMs = SystemClock.elapsedRealtime() - waitStartedAt
+            Diagnostics.performance.record("read_screen_image", imageMs.coerceAtLeast(1), true)
             val candidate = McpProtocol.toolResultWithImage(
                 id, text, "image/jpeg", Base64.encodeToString(frame.jpeg, Base64.NO_WRAP)
             )
@@ -1072,8 +1093,30 @@ class McpServerService : Service() {
                 return toolResult(id, text)
             }
             Log.i(TAG, "read_screen with image ${frame.width}x${frame.height} " +
-                "fresh=${frame.fresh} ageMs=${System.currentTimeMillis() - frame.capturedAt}")
+                "fresh=${frame.fresh} ageMs=${System.currentTimeMillis() - frame.capturedAt} " +
+                "textMs=$textMs imageMs=$imageMs")
             return candidate
+        }
+
+        /**
+         * Starts the frame request on its own thread so the screen read and the
+         * frame wait run at the same time. Returns null for text-only calls.
+         */
+        private fun startReadScreenCapture(
+            args: JSONObject
+        ): FutureTask<com.omnicontrol.capture.CapturedFrame?>? {
+            if (!args.optBoolean("includeImage", true)) return null
+            val request = ScreenCaptureState.captureRequest ?: return null
+            val quality = args.optInt("quality", 80).coerceIn(30, 100)
+            val scale = args.optDouble("scale", 1.0).toFloat().coerceIn(0.1f, 1f)
+            val budget = com.omnicontrol.capture.ScreenImage.rawBudgetForText(READ_SCREEN_TEXT_CHARS)
+            val future = FutureTask {
+                request(quality, scale, READ_SCREEN_CAPTURE_TIMEOUT_MS, budget)
+            }
+            return runCatching {
+                Thread(future, "omni-read-screen-capture").apply { isDaemon = true }.start()
+                future
+            }.getOrNull()
         }
 
         /**
