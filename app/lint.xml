@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<lint>
+    <!-- Dependency versions are pinned to the set tested for this build. An
+         upgrade is a separate change that needs device testing, so the
+         "newer version available" notice is not actionable here. -->
+    <issue id="GradleDependency" severity="ignore" />
+</lint>

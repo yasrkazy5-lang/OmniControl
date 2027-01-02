@@ -8,6 +8,16 @@ object OverlayCommandBus {
     const val ACTION_POINTER = "com.omnicontrol.action.POINTER"
     const val ACTION_APPROVAL_REQUEST = "com.omnicontrol.action.APPROVAL_REQUEST"
     const val ACTION_CLIENT_IDENTITY = "com.omnicontrol.action.CLIENT_IDENTITY"
+    const val ACTION_LANGUAGE = "com.omnicontrol.action.LANGUAGE_CHANGED"
+
+    /** Tells the bubble and the drawing overlay that the owner changed language. */
+    fun publishLanguage(context: Context, tag: String) {
+        context.sendBroadcast(
+            Intent(ACTION_LANGUAGE)
+                .setPackage(context.packageName)
+                .putExtra("language", tag)
+        )
+    }
 
     fun publishClientIdentity(context: Context, name: String) {
         context.sendBroadcast(
@@ -17,12 +27,26 @@ object OverlayCommandBus {
         )
     }
 
-    fun publishStatus(context: Context, state: String, message: String) {
+    fun publishStatus(
+        context: Context,
+        state: String,
+        message: String,
+        title: String = "",
+        step: Int = 0,
+        total: Int = 0,
+        percent: Int = -1,
+        error: String = ""
+    ) {
         context.sendBroadcast(
             Intent(ACTION_STATUS)
                 .setPackage(context.packageName)
                 .putExtra("state", state.take(40))
                 .putExtra("message", message.take(240))
+                .putExtra("title", title.take(80))
+                .putExtra("step", step)
+                .putExtra("total", total)
+                .putExtra("percent", percent)
+                .putExtra("error", error.take(240))
         )
     }
 
